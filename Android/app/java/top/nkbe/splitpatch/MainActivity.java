@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(0xFF17181D);
         getWindow().setNavigationBarColor(BG);
         buildUi();
+        cleanCache();   // 上次被杀 / 崩溃留下的输入副本，别让它常驻
         log("就绪。点「选择安装包」，挑一个修补后的 .apk 或装着它的 .zip。");
         log("仅对你有权处理的安装包使用 · 纯本地静态解包，不联网。");
     }
@@ -347,6 +348,8 @@ public class MainActivity extends Activity {
             int dot = name.lastIndexOf('.');
             if (dot > 0) ext = name.substring(dot);
             File dst = new File(getCacheDir(), "input" + ext.toLowerCase());
+            cleanCache();   // 换文件前先清旧的，input.apk / input.zip 不会叠加
+            workFile = null;   // 旧副本已删，清掉引用免得上一次的文件被误用
             // 复制前先看空间：247 MB 的包光复制就可能失败，别让用户等到一半才报错
             long known = querySize(uri);
             long usable = getCacheDir().getUsableSpace();
@@ -359,6 +362,8 @@ public class MainActivity extends Activity {
                         log("✗ 空间不足，已中止：" + SplitCore.humanBytes(known)
                                 + " 的文件需要更多可用空间");
                         setStatus("空间不足，已中止", 0);
+                        enableButton(btnSplit, false);
+                        tvFile.setText("尚未选择文件");
                         new AlertDialog.Builder(MainActivity.this)
                                 .setTitle("可用空间不足")
                                 .setMessage(msg)
@@ -513,14 +518,21 @@ public class MainActivity extends Activity {
             });
         } finally {
             busy = false;
+            deleteRecursively(outDir);   // 缓存里的中间产物，导出后即可清掉
+            // 输入副本也清掉：最大 247 MB，没理由在缓存里常驻
+            final boolean cleaned = input.delete() && !input.exists();
+            if (cleaned) workFile = null;
             runOnUiThread(new Runnable() {
                 public void run() {
                     enableButton(btnPick, true);
-                    enableButton(btnSplit, true);
+                    enableButton(btnSplit, !cleaned);
                     enableButton(btnCancel, false);
+                    if (cleaned) {
+                        tvFile.setText("尚未选择文件 · 缓存已清理（再拆请重新选择）");
+                    }
                 }
             });
-            deleteRecursively(outDir);   // 缓存里的中间产物，导出后即可清掉
+            if (cleaned) log("已清理缓存里的输入副本，再拆同一个包需要重新选择。");
         }
     }
 
@@ -641,6 +653,23 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             toast("分享失败：" + e.getMessage());
         }
+    }
+
+    /** 清掉自己留下的缓存：输入副本、拆分中间目录、解包临时目录。 */
+    private void cleanCache() {
+        File dir = getCacheDir();
+        File[] kids = dir == null ? null : dir.listFiles();
+        if (kids == null) return;
+        long freed = 0;
+        for (File k : kids) {
+            String n = k.getName();
+            if (!n.startsWith("input.") && !n.startsWith("split_")
+                    && !n.startsWith("splitpatch_")) continue;
+            long size = k.isFile() ? k.length() : 0;
+            deleteRecursively(k);
+            if (!k.exists()) freed += size;
+        }
+        if (freed > 0) log("已清理上次残留的缓存 " + SplitCore.humanBytes(freed));
     }
 
     private void log(final String msg) {

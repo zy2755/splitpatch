@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -282,6 +282,38 @@ def open_package(
 _LOADER_NAMES = ("loader.dex", "loader.bin", "metaloader.dex", "mtprovider.dex")
 _CONFIG_KEYS = ("useManager", "sigBypassLevel", "originalSignature", "appComponentFactory", "lspConfig")
 
+# 清单里单条字符串超过这个长度就折叠 —— 典型是 originalSignature，
+# 它是整张证书的 hex（约 3~6 KB），贴进 manifest 会把文件撑大好几倍。
+_CONFIG_MAX_STR = 200
+
+
+def _slim_config(value, max_str: int = _CONFIG_MAX_STR) -> tuple:
+    """递归折叠配置里的超长字符串，返回 (精简后的值, 折叠条数)。
+
+    只做展示瘦身，不改动拆分结果本身：证书指纹在 signature.expected_cert.sha256 里
+    完整保留，想看原文可用 --full-manifest。
+    """
+    if isinstance(value, str):
+        if len(value) > max_str:
+            return f"<已省略 {len(value)} 字符，需要原文请用 --full-manifest>", 1
+        return value, 0
+    if isinstance(value, dict):
+        out: dict = {}
+        folded = 0
+        for k, v in value.items():
+            out[k], n = _slim_config(v, max_str)
+            folded += n
+        return out, folded
+    if isinstance(value, list):
+        out_list: list = []
+        folded = 0
+        for v in value:
+            slim, n = _slim_config(v, max_str)
+            out_list.append(slim)
+            folded += n
+        return out_list, folded
+    return value, 0
+
 
 @dataclass
 class Detection:
@@ -300,7 +332,8 @@ class Detection:
     notes: list[str] = field(default_factory=list)
     total_entries: int = 0
 
-    def summary(self) -> dict:
+    def summary(self, full_config: bool = False) -> dict:
+        config, folded = (self.config, 0) if full_config else _slim_config(self.config)
         return {
             "found": self.found,
             "framework": self.framework,
@@ -308,7 +341,8 @@ class Detection:
             "prefix": self.prefix,
             "origin_entry": self.origin_entry,
             "modules": self.module_entries,
-            "config": self.config,
+            "config": config,
+            "config_truncated": folded > 0,
             "notes": self.notes,
             "score": self.score,
             "total_entries": self.total_entries,
@@ -912,6 +946,7 @@ def split(
     export_payload: bool = False,
     make_report: bool = True,
     check_space: bool = True,
+    full_manifest: bool = False,
     cancel: Callable[[], bool] | None = None,
     log: Callable[[str], None] = print,
     progress: Callable[[str, float], None] | None = None,
@@ -1093,7 +1128,7 @@ def split(
             "sha256": _sha256_of(pkg.source),
             "inner_apk": pkg.display_name,
         },
-        "detection": det.summary(),
+        "detection": det.summary(full_manifest),
         "outputs": [asdict(i) for i in items],
         "signature": signature,
         "injected_entries": det.injected_entries,
@@ -1233,6 +1268,9 @@ def build_report(r: dict) -> str:
             text = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
             a(f"<tr><td><code>{_esc(k)}</code></td><td>{_esc(text[:400])}</td></tr>")
         a("</table>")
+        if d.get("config_truncated"):
+            a("<div class='note'>清单里的超长字段（如 originalSignature）已折叠为摘要，"
+              "证书指纹见上方「签名核对」。需要原文请加 <code>--full-manifest</code> 重新拆分。</div>")
 
     a("<h2>诊断与技术说明</h2>")
     for n in d["notes"]:
@@ -1282,6 +1320,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="跳过磁盘空间预检（默认会在写入前检查可用空间）")
     parser.add_argument("--dry-run", action="store_true", help="只检测并打印结构，不写任何文件")
     parser.add_argument("--json", action="store_true", help="把最终结果以 JSON 打印到 stdout")
+    parser.add_argument("--full-manifest", action="store_true",
+                        help="清单里保留完整的 config（含 originalSignature 长串；默认折叠成摘要）")
     args = parser.parse_args(argv)
 
     src = Path(args.input).expanduser()
@@ -1310,7 +1350,7 @@ def main(argv: list[str] | None = None) -> int:
                 export_injected=args.export_injected,
                 export_payload=args.export_payload)
             space = check_free_space(outdir, needed) if not args.ignore_space else None
-            payload = {"input": str(src), "detection": det.summary(),
+            payload = {"input": str(src), "detection": det.summary(args.full_manifest),
                        "estimated_output_bytes": needed,
                        "estimated_output": _human(needed)}
             if space:
@@ -1327,6 +1367,7 @@ def main(argv: list[str] | None = None) -> int:
             export_payload=args.export_payload,
             make_report=not args.no_report,
             check_space=not args.ignore_space,
+            full_manifest=args.full_manifest,
             log=log,
         )
         if args.json:

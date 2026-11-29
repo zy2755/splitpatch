@@ -51,6 +51,7 @@ python SplitPatch/splitpatch.py "内置模块.zip" -o ./out
 python SplitPatch/splitpatch.py patched.apk --export-injected   # 连 loader/so/config 一起导出
 python SplitPatch/splitpatch.py patched.apk --dry-run            # 只检测结构，不写文件
 python SplitPatch/splitpatch.py patched.apk --ignore-space       # 跳过磁盘空间预检
+python SplitPatch/splitpatch.py patched.apk --full-manifest      # 清单保留完整 config（含证书 hex）
 ```
 
 ### Android
@@ -138,6 +139,27 @@ CPython 3.13+ 的 `zipfile` 会检测这种重叠并抛
 
 ---
 
+## 清单不夹带原始证书
+
+`config.json` 里的 `originalSignature` 是整张证书的 hex（通常 3~6 KB），原样贴进
+`manifest.json` 会让清单膨胀好几倍，翻起来也全是噪声。所以默认**折叠**：
+
+```json
+"config": {
+  "useManager": false,
+  "minApiVersion": 30,
+  "originalSignature": "<已省略 3862 字符，需要原文请用 --full-manifest>"
+},
+"config_truncated": true
+```
+
+- 只折叠**超长字符串**（>200 字符）；数字、布尔、短字段、数组与嵌套对象的结构都原样保留
+- 证书指纹一点没丢：`signature.expected_cert.sha256` 里是完整的 SHA-256，足以和官方包比对
+- 需要原文（取证、归档）就加 `--full-manifest`；Android 版固定用精简口径
+- 没有长串的配置，`config_truncated` 为 `false`，清单与旧版完全一致
+
+---
+
 ## 磁盘空间预检
 
 221 MB 的原版还原出来就是 241 MB，磁盘不够时写到一半才失败最难受，所以写入**之前**先算一遍：
@@ -173,13 +195,27 @@ Android 版检查两道：**复制到缓存之前**先比对文件大小与缓�
   会被删掉；已经完成的产物保留，**不会生成 `manifest.json`**——没有清单就等于"这次不完整"，一眼能看出来
 - **命令行**：`Ctrl+C` 效果相同（退出码 130），同样会清掉半截文件
 - **Android 版**：也是「开始拆分」旁边的「取消」，状态栏变「已取消」，不弹失败框
-- 取消后可以立刻重跑，同一个输出目录照常使用
+- 取消后可以立刻重跑，同一个输出目录照常使用（Android 版会顺手清掉输入副本，需重新选择一次文件）
 - 「分析结构」阶段不支持取消——它只读中央目录，通常一两秒就结束，加按钮反而增加困惑
 
 ```bash
 python SplitPatch/splitpatch.py big.apk -o D://out
 # 跑起来后按 Ctrl+C
 ```
+
+---
+
+## Android 缓存不常驻
+
+手机上一次拆分要先把选中的包复制进应用缓存（ZIP 需要随机访问），247 MB 的包就是 247 MB 的副本。
+现在这些副本不会留下：
+
+- 拆分结束就清掉——**成功、取消、失败一视同仁**，输入副本与中间目录一起删
+- 每次选新文件前先清旧的，`input.apk` / `input.zip` 不会叠加
+- 启动时扫一遍 `input.*`、`split_*`、`splitpatch_*`，清掉上次崩溃或被系统杀掉留下的残留
+
+代价是：清完后文件栏会复位成「尚未选择文件」，**再拆同一个包需要重新选一次**。
+换来的是缓存里不常驻大文件——这个交换对手机空间更划算。
 
 ---
 
@@ -236,8 +272,9 @@ python Android/build_apk.py
 python -m unittest discover -s tests -v
 ```
 
-共 37 项，覆盖五块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
+共 47 项，覆盖六块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
 「恶意包不能把文件写到输出目录之外」；签名证书解析与 match / mismatch / unknown 三种结论；
+清单瘦身（长证书串折叠、`--full-manifest` 保留原文、转义字符不被破坏）；
 磁盘空间估算与「空间不足时不留下任何文件」；取消后「不留半截文件、不生成清单」；
 以及一条正常包的字节级还原冒烟测试。
 
@@ -249,7 +286,7 @@ python -m unittest discover -s tests -v
 
 | 任务 | 内容 |
 |---|---|
-| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 37 项单元测试 → CLI 端到端冒烟 |
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 47 项单元测试 → CLI 端到端冒烟 |
 | `Java 核心编译` | 用 JDK 17 以 `--release 8` 编译 `SplitCore.java`，拦住 Java 侧退化 |
 
 `scripts/smoke_cli.py` 走的是用户真正的调用路径（argparse → 拆分 → 清单 → 退出码），
@@ -275,7 +312,7 @@ python scripts/smoke_cli.py
 
 ## 版本
 
-`v1.3.0` · 新增磁盘空间预检与取消按钮（写入前估算；中途可中断且不留半成品）· Windows GUI + 原生 Android App · 引擎 v1.3.0
+`v1.3.1` · 清单不再夹带原始证书（长串折叠，可 `--full-manifest` 取原文）；Android 缓存拆完即清 · Windows GUI + 原生 Android App · 引擎 v1.3.1
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

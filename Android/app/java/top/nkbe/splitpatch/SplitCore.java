@@ -81,6 +81,8 @@ public final class SplitCore {
         public boolean exportPayload = false;
         public boolean makeManifest = true;
         public boolean skipSpaceCheck = false;
+        /** true 时清单保留完整 config；默认折叠 originalSignature 这类长串。 */
+        public boolean fullManifest = false;
     }
 
     public static class OutFile {
@@ -109,6 +111,7 @@ public final class SplitCore {
         public List<String> warnings = new ArrayList<String>();
         public List<String> notes = new ArrayList<String>();
         public String manifestPath;
+        public boolean configTruncated = false;  // config 里的长串是否被折叠
         public SigInfo signature = null;
         public long spaceNeeded = 0;      // 预计写出（字节）
         public long spaceRequired = 0;    // 含余量
@@ -714,7 +717,7 @@ public final class SplitCore {
             // 4) 清单
             if (opt.makeManifest) {
                 File mf = new File(outDir, "manifest.json");
-                writeText(mf, buildManifest(res, source, ld.displayName));
+                writeText(mf, buildManifest(res, source, ld.displayName, opt.fullManifest));
                 res.manifestPath = mf.getAbsolutePath();
             }
             cb.on("拆分完成", 100);
@@ -831,7 +834,56 @@ public final class SplitCore {
         return s.isEmpty() ? "output" : s;
     }
 
-    private static String buildManifest(Result r, File source, String innerApk) {
+    /** 清单里单条字符串超过这个长度就折叠（originalSignature 是整张证书的 hex）。 */
+    static final int CONFIG_MAX_STR = 200;
+
+    /** slimJson 的结果：精简后的 JSON + 是否有字段被折叠。 */
+    static final class Slim {
+        final String json;
+        final boolean truncated;
+        Slim(String json, boolean truncated) { this.json = json; this.truncated = truncated; }
+    }
+
+    /**
+     * 折叠 JSON 里的超长字符串字面量，其它字节原样保留。
+     * 只扫引号串、不解码转义：键名远短于阈值，被折叠的一定是值。
+     */
+    static Slim slimJson(String json, int maxStr) {
+        if (json == null || json.isEmpty()) return new Slim("", false);
+        StringBuilder out = new StringBuilder(json.length());
+        boolean folded = false;
+        int i = 0, n = json.length();
+        while (i < n) {
+            char c = json.charAt(i);
+            if (c != '"') { out.append(c); i++; continue; }
+            int start = i;
+            i++;                                  // 跳过开头的引号
+            int chars = 0;
+            boolean escaped = false;
+            while (i < n) {
+                char d = json.charAt(i);
+                if (escaped) { escaped = false; chars++; i++; }
+                else if (d == '\\') { escaped = true; i++; }
+                else if (d == '"') { i++; break; }
+                else { chars++; i++; }
+            }
+            if (chars > maxStr) {
+                out.append("\"<已省略 ").append(chars).append(" 字符>\"");
+                folded = true;
+            } else {
+                out.append(json, start, i);       // 原样保留，含转义
+            }
+        }
+        return new Slim(out.toString(), folded);
+    }
+
+    private static String buildManifest(Result r, File source, String innerApk, boolean fullConfig) {
+        String cfg = r.configJson;
+        if (!fullConfig) {
+            Slim s = slimJson(cfg, CONFIG_MAX_STR);
+            cfg = s.json;
+            r.configTruncated = s.truncated;
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("{\n");
         sb.append("  \"tool\": \"SplitPatch Android\",\n");
@@ -888,7 +940,8 @@ public final class SplitCore {
         sb.append("  \"space\": { \"needed\": ").append(r.spaceNeeded)
           .append(", \"required\": ").append(r.spaceRequired)
           .append(", \"available\": ").append(r.spaceAvailable).append(" },\n");
-        sb.append("  \"config\": ").append(r.configJson.isEmpty() ? "{}" : r.configJson).append("\n");
+        sb.append("  \"config\": ").append(cfg.isEmpty() ? "{}" : cfg).append(",\n");
+        sb.append("  \"config_truncated\": ").append(r.configTruncated).append("\n");
         sb.append("}\n");
         return sb.toString();
     }
@@ -1200,7 +1253,7 @@ public final class SplitCore {
     // ---------------------------------------------------------------------
     public static void main(String[] args) {
         if (args.length < 2) {
-            System.out.println("用法: java top.nkbe.splitpatch.SplitCore <input> <outdir> [--injected]");
+            System.out.println("用法: java top.nkbe.splitpatch.SplitCore <input> <outdir> [--injected] [--full-manifest]");
             return;
         }
         Progress cb = new Progress() {
@@ -1212,6 +1265,7 @@ public final class SplitCore {
         Options opt = new Options();
         for (int i = 2; i < args.length; i++) {
             if ("--injected".equals(args[i])) opt.exportInjected = true;
+            if ("--full-manifest".equals(args[i])) opt.fullManifest = true;
         }
         try {
             Result r = split(new File(args[0]), new File(args[1]), opt, cb);

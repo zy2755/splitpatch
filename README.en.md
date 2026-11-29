@@ -60,6 +60,7 @@ python SplitPatch/splitpatch.py "embedded.zip" -o ./out
 python SplitPatch/splitpatch.py patched.apk --export-injected   # also export loader / so / config
 python SplitPatch/splitpatch.py patched.apk --dry-run            # detect only, write nothing
 python SplitPatch/splitpatch.py patched.apk --ignore-space       # skip the free-space preflight
+python SplitPatch/splitpatch.py patched.apk --full-manifest      # keep the full config (incl. cert hex)
 ```
 
 ### Android
@@ -165,6 +166,32 @@ certificate is the same one, not whether the package contents are intact.
 
 ---
 
+## No raw certificate dumps in the manifest
+
+`originalSignature` in `config.json` is the hex of a whole certificate (usually
+3–6 KB). Pasting it verbatim into `manifest.json` multiplies the file size and
+buries the useful fields. So it is **folded by default**:
+
+```json
+"config": {
+  "useManager": false,
+  "minApiVersion": 30,
+  "originalSignature": "<omitted 3862 chars>"
+},
+"config_truncated": true
+```
+
+- Only **over-long strings** (>200 chars) are folded; numbers, booleans, short
+  fields, arrays and nested objects keep their exact structure
+- No fingerprint is lost: `signature.expected_cert.sha256` still holds the full
+  SHA-256, which is what you compare against an official package
+- Need the raw value (forensics, archiving)? Add `--full-manifest`. The Android
+  app always uses the slim form
+- Configs without long strings report `config_truncated: false` and are byte-for-byte
+  what older versions produced
+
+---
+
 ## Free-space preflight
 
 A 221 MB package expands to a 241 MB original, and running out of disk halfway
@@ -215,8 +242,28 @@ You don't have to wait:
 - **Android**: same Cancel button; the status line switches to 已取消 (cancelled)
   instead of showing a failure dialog
 - Re-running straight after a cancel is fine — the same output folder works
+  (the Android app clears the input copy, so you pick the file again)
 - The *Analyze* step is not cancellable: it only reads the central directory and
   is over in a second or two, so a button there would just be confusing
+
+---
+
+## Android cache doesn't linger
+
+Splitting on a phone first copies the picked package into app cache (ZIP needs
+random access) — for a 247 MB package that is a 247 MB copy. Those copies no
+longer stick around:
+
+- The copy and the intermediate folder are removed when splitting ends —
+  **success, cancel and failure alike**
+- Old copies are cleared before each new pick, so `input.apk` / `input.zip` never
+  pile up
+- On launch the app sweeps `input.*`, `split_*` and `splitpatch_*`, clearing
+  leftovers from a crash or from being killed by the system
+
+The trade-off: the file row resets to "no file selected", so **splitting the same
+package twice means picking it twice**. That is cheaper than parking hundreds of
+megabytes in cache.
 
 ```bash
 python SplitPatch/splitpatch.py big.apk -o D://out
@@ -283,13 +330,14 @@ dependencies:
 python -m unittest discover -s tests -v
 ```
 
-37 tests across five areas: ZIP entry-name sanitisation (`../`, absolute paths,
+47 tests across six areas: ZIP entry-name sanitisation (`../`, absolute paths,
 drive letters, UNC prefixes, control characters) with end-to-end checks that a
 malicious archive cannot write outside the output directory; signature parsing
-and the match / mismatch / unknown verdicts; the free-space estimate and the
-"abort without leaving any file behind" guarantee; cancellation leaving no
-half-written file and no manifest; plus a smoke test that a normal package is
-still restored byte-for-byte.
+and the match / mismatch / unknown verdicts; manifest slimming (long certificate
+strings folded, `--full-manifest` keeping the raw value, escape sequences left
+intact); the free-space estimate and the "abort without leaving any file behind"
+guarantee; cancellation leaving no half-written file and no manifest; plus a
+smoke test that a normal package is still restored byte-for-byte.
 
 ---
 
@@ -299,7 +347,7 @@ still restored byte-for-byte.
 
 | Job | What it does |
 |---|---|
-| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 37 unit tests → CLI end-to-end smoke |
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 47 unit tests → CLI end-to-end smoke |
 | `Java core compile` | Compiles `SplitCore.java` with JDK 17 at `--release 8` to catch Java-side regressions |
 
 `scripts/smoke_cli.py` follows the path a user actually takes (argparse → split →
@@ -332,7 +380,7 @@ python scripts/smoke_cli.py
 
 ## Version
 
-`v1.3.0` · Free-space preflight and a Cancel button (estimates first, stops mid-run without leftovers) · Windows GUI + native Android app · engine v1.3.0
+`v1.3.1` · Manifests no longer embed the raw certificate (long strings folded; `--full-manifest` for the original); Android clears its cache after each split · Windows GUI + native Android app · engine v1.3.1
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 
