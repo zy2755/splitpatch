@@ -62,6 +62,7 @@ python SplitPatch/splitpatch.py patched.apk --dry-run            # detect only, 
 python SplitPatch/splitpatch.py patched.apk --ignore-space       # skip the free-space preflight
 python SplitPatch/splitpatch.py patched.apk --full-manifest      # keep the full config (incl. cert hex)
 python SplitPatch/splitpatch.py patched.apk --full-paths         # keep absolute local paths in manifest/report
+python SplitPatch/splitpatch.py --version                        # print the engine version
 ```
 
 ### Android
@@ -340,6 +341,19 @@ on your machine so rebuilt APKs can be installed as updates. Anyone cloning the
 repository gets their own signing key and therefore cannot overwrite the copy
 already installed on your phone.
 
+The version string has a single source of truth: `__version__` in
+`SplitPatch/splitpatch.py`. The APK's `VERSION_NAME` follows it automatically at
+build time; only `VERSION_CODE` (a plain incrementing integer) is bumped by hand
+on release.
+
+`scripts/package_release.py` builds the release artifact: it reads the version,
+verifies the packaging manifest, writes `SHA256SUMS.txt` and the zip, then
+self-checks by re-hashing every entry and running the unit tests inside the zip:
+
+```bash
+python scripts/package_release.py
+```
+
 ---
 
 ## Running the tests
@@ -405,7 +419,7 @@ python scripts/smoke_cli.py
 
 ## Version
 
-`v1.3.3` · Manifest and report are redacted by default (no local absolute paths); Android gains an offline HTML report and export progress no longer stalls at 96% · Windows GUI + native Android app · engine v1.3.3
+`v1.3.4` · GUI result tree shows the signature verdict; CLI gains `--version` and computes the input SHA-256 up front instead of trailing; version string unified to a single source with an in-repo packaging script · Windows GUI + native Android app · engine v1.3.4
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

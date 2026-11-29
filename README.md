@@ -53,6 +53,7 @@ python SplitPatch/splitpatch.py patched.apk --dry-run            # 只检测结�
 python SplitPatch/splitpatch.py patched.apk --ignore-space       # 跳过磁盘空间预检
 python SplitPatch/splitpatch.py patched.apk --full-manifest      # 清单保留完整 config（含证书 hex）
 python SplitPatch/splitpatch.py patched.apk --full-paths         # 清单/报告保留本机绝对路径
+python SplitPatch/splitpatch.py --version                        # 打印引擎版本号
 ```
 
 ### Android
@@ -279,6 +280,16 @@ python Android/build_apk.py
 **这个 keystore 不入库**：它只留在你本机，用来保证以后重新构建的 APK 能覆盖安装；
 从仓库 clone 的人会生成自己的签名，无法覆盖你手机上已装的版本。
 
+版本号以 `SplitPatch/splitpatch.py` 的 `__version__` 为唯一来源：APK 的
+`VERSION_NAME` 会在构建时自动跟随它，只有 `VERSION_CODE`（纯递增整数）需要发版时手动 +1。
+
+发版打包用 `scripts/package_release.py`，它读版本号、核对打包清单、生成
+`SHA256SUMS.txt` 与 zip，并解压自校验（核对哈希 + 跑一遍单元测试）：
+
+```bash
+python scripts/package_release.py
+```
+
 ---
 
 ## 运行测试
@@ -330,7 +341,7 @@ python scripts/smoke_cli.py
 
 ## 版本
 
-`v1.3.3` · 清单与报告默认脱敏（不再写本机绝对路径）；Android 端新增可离线的 HTML 拆分报告，导出进度不再卡在 96% · Windows GUI + 原生 Android App · 引擎 v1.3.3
+`v1.3.4` · GUI 结果树展示签名结论；CLI 新增 `--version`，输入 SHA-256 提前计算不再拖尾；版本号统一到引擎单一来源并入库发版打包脚本 · Windows GUI + 原生 Android App · 引擎 v1.3.4
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

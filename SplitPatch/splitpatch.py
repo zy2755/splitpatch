@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.3.3"
+__version__ = "1.3.4"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -991,6 +991,7 @@ def split(
     items: list[OutputItem] = []
     warnings: list[str] = []
     signature: dict | None = None
+    input_sha256: str = ""
 
     def tick(text: str, pct: float) -> None:
         log(text)
@@ -1033,6 +1034,11 @@ def split(
         tick("已跳过空间预检（--ignore-space）", 0.01)
 
     out.mkdir(parents=True, exist_ok=True)
+
+    # 输入文件的 SHA-256 放在这里算（进度条阶段），而不是拆分完成后才补读一遍整包，
+    # 免得用户看到「完成」了又卡上半秒。大输入文件这一遍读是必须的，但要在进度里体现。
+    tick("计算输入文件 SHA-256…", 0.02)
+    input_sha256 = _sha256_of(pkg.source)
 
     # ---- 1. 原版软件 ------------------------------------------------------
     if det.origin_entry:
@@ -1172,7 +1178,7 @@ def split(
             "path": str(pkg.source),
             "name": pkg.source.name,
             "size": pkg.source.stat().st_size,
-            "sha256": _sha256_of(pkg.source),
+            "sha256": input_sha256,
             "inner_apk": pkg.display_name,
         },
         "detection": det.summary(full_manifest),
@@ -1406,6 +1412,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="清单里保留完整的 config（含 originalSignature 长串；默认折叠成摘要）")
     parser.add_argument("--full-paths", action="store_true",
                         help="清单与报告里保留本机绝对路径（默认只写相对路径）")
+    parser.add_argument("--version", action="version",
+                        version=f"splitpatch {__version__}")
     args = parser.parse_args(argv)
 
     src = Path(args.input).expanduser()

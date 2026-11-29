@@ -38,8 +38,22 @@ APKSIGNER_JAR = BUILD_TOOLS / "lib" / "apksigner.jar"
 
 MIN_SDK = 26       # Android 8.0
 TARGET_SDK = 34    # 本地分发，避开 Android 15 强制 edge-to-edge 导致的标题遮挡
-VERSION_CODE = "8"   # 必须单调递增，否则手机上覆盖安装会失败
-VERSION_NAME = "1.3.3"
+VERSION_CODE = "9"   # 必须单调递增，否则手机上覆盖安装会失败（纯整数，发版时手动 +1）
+
+
+def _engine_version() -> str:
+    """版本字符串以桌面引擎 SplitPatch/splitpatch.py 的 __version__ 为唯一来源，
+    避免 Android 与桌面的版本号手改漂移。用正则提取，不 import 整个模块。"""
+    import re
+    splitpatch = HERE.parent / "SplitPatch" / "splitpatch.py"
+    src = splitpatch.read_text(encoding="utf-8")
+    m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', src, re.M)
+    if not m:
+        raise RuntimeError(f"找不到 __version__：{splitpatch}")
+    return m.group(1)
+
+
+VERSION_NAME = _engine_version()
 STORE_PASS = "splitpatch-local"
 KEY_PASS = "splitpatch-local"
 

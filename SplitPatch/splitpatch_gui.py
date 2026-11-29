@@ -192,6 +192,7 @@ class App:
         sb.pack(side="right", fill="y")
         self.tree.tag_configure("ok", foreground="#7ee0b8")
         self.tree.tag_configure("warn", foreground=WARN)
+        self.tree.tag_configure("bad", foreground=BAD)
         self.tree.tag_configure("muted", foreground=MUTED)
         self.tree.tag_configure("blue", foreground=BLUE)
 
@@ -520,6 +521,7 @@ class App:
                 tag = {"match": "ok", "mismatch": "bad"}.get(sig["match"], "warn")
                 txt = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(sig["match"], "无法自动核对")
                 self.log(f"  签名核对：{txt} · {sig['reason']}", tag)
+                self._show_signature(sig)
             for w in payload["warnings"]:
                 self.log(f"  ⚠ {w}", "warn")
             messagebox.showinfo(
@@ -561,6 +563,25 @@ class App:
 
         for n in det.notes[:6]:
             self.tree.insert("", "end", values=("诊断", n[:34] + ("…" if len(n) > 34 else ""), "完整内容见右侧日志"), tags=("muted",))
+
+    def _show_signature(self, sig: dict):
+        """拆分完成后，把签名核对结论插到结果树顶部，不用翻日志/报告就能看到。"""
+        match = sig.get("match", "unknown")
+        scheme = "/".join(sig.get("schemes") or []) or "无签名"
+        if match == "match":
+            txt, tag = "一致 ✓", "ok"
+        elif match == "mismatch":
+            txt, tag = "不一致 ✗", "bad"
+        else:
+            txt, tag = "无法自动核对", "warn"
+        reason = sig.get("reason", "")
+        self.tree.insert("", "end", values=("签名核对", txt, reason), tags=(tag,))
+        self.tree.insert("", "end", values=("签名方案", scheme, "还原包内的 APK 签名方案"), tags=("muted",))
+        expected = sig.get("expected_cert")
+        if expected:
+            self.tree.insert("", "end", values=("原厂证书", sp._cert_label(expected), "来自 config.originalSignature"), tags=("muted",))
+        for c in sig.get("restored_certs", []):
+            self.tree.insert("", "end", values=("还原包证书", sp._cert_label(c), "从还原出的原版 APK 提取"), tags=("muted",))
 
     def log(self, msg: str, tag: str = "info"):
         self.txt.config(state="normal")
