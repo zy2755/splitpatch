@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.13"]
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: 语法检查
+        run: python -m compileall -q SplitPatch scripts tests
+
+      - name: 单元测试（零依赖，标准库 unittest）
+        run: python -m unittest discover -s tests -v
+
+      - name: CLI 端到端冒烟
+        run: python scripts/smoke_cli.py
+
+  java:
+    name: Java 核心编译（SplitCore）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # SplitCore 是纯 Java（零 Android API），可以直接在这里编译，
+      # 拦住 Java 侧的语法/类型退化；MainActivity 需要 android.jar，交给 build_apk.py。
+      - name: 编译 SplitCore.java
+        run: |
+          mkdir -p build/classes
+          javac --release 8 -encoding UTF-8 -d build/classes \
+            Android/app/java/top/nkbe/splitpatch/SplitCore.java

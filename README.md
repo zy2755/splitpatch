@@ -1,5 +1,7 @@
 # 🌿 SplitPatch · 集成包拆分器
 
+[![CI](https://github.com/zy2755/splitpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/zy2755/splitpatch/actions/workflows/ci.yml)
+
 > 🌐 **简体中文** · [English](README.en.md)
 
 ![应用图标](Android/app/res/mipmap-xxxhdpi/ic_launcher.png)
@@ -238,6 +240,24 @@ python -m unittest discover -s tests -v
 「恶意包不能把文件写到输出目录之外」；签名证书解析与 match / mismatch / unknown 三种结论；
 磁盘空间估算与「空间不足时不留下任何文件」；取消后「不留半截文件、不生成清单」；
 以及一条正常包的字节级还原冒烟测试。
+
+---
+
+## 持续集成
+
+`.github/workflows/ci.yml` 在每次 push 到 `main` 和每个 PR 上自动跑：
+
+| 任务 | 内容 |
+|---|---|
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 37 项单元测试 → CLI 端到端冒烟 |
+| `Java 核心编译` | 用 JDK 17 以 `--release 8` 编译 `SplitCore.java`，拦住 Java 侧退化 |
+
+`scripts/smoke_cli.py` 走的是用户真正的调用路径（argparse → 拆分 → 清单 → 退出码），
+会核对还原出的原版与内嵌字节**逐字节一致**。本地也可以直接跑：
+
+```bash
+python scripts/smoke_cli.py
+```
 
 ---
 

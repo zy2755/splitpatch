@@ -1,5 +1,7 @@
 # 🌿 SplitPatch · Embedded-Mode APK Splitter
 
+[![CI](https://github.com/zy2755/splitpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/zy2755/splitpatch/actions/workflows/ci.yml)
+
 ![App icon](Android/app/res/mipmap-xxxhdpi/ic_launcher.png)
 
 > 🌐 **English** · [简体中文](README.md)
@@ -288,6 +290,25 @@ and the match / mismatch / unknown verdicts; the free-space estimate and the
 "abort without leaving any file behind" guarantee; cancellation leaving no
 half-written file and no manifest; plus a smoke test that a normal package is
 still restored byte-for-byte.
+
+---
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and on every pull request:
+
+| Job | What it does |
+|---|---|
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 37 unit tests → CLI end-to-end smoke |
+| `Java core compile` | Compiles `SplitCore.java` with JDK 17 at `--release 8` to catch Java-side regressions |
+
+`scripts/smoke_cli.py` follows the path a user actually takes (argparse → split →
+manifest → exit code) and asserts the restored original is **byte-for-byte**
+identical to the embedded copy. You can run it locally too:
+
+```bash
+python scripts/smoke_cli.py
+```
 
 ---
 
