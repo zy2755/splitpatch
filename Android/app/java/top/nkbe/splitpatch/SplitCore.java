@@ -66,12 +66,21 @@ public final class SplitCore {
     public interface Progress {
         void on(String text, int percent);
         void log(String msg);
+        /** 返回 true 表示用户已请求取消；不关心取消的实现可以不管。 */
+        default boolean isCancelled() { return false; }
+    }
+
+    /** 用户主动取消。与真正的错误分开，界面上不该当失败弹。 */
+    public static class CancelledException extends IOException {
+        public CancelledException() { super("已取消"); }
+        public CancelledException(String msg) { super(msg); }
     }
 
     public static class Options {
         public boolean exportInjected = false;
         public boolean exportPayload = false;
         public boolean makeManifest = true;
+        public boolean skipSpaceCheck = false;
     }
 
     public static class OutFile {
@@ -101,6 +110,9 @@ public final class SplitCore {
         public List<String> notes = new ArrayList<String>();
         public String manifestPath;
         public SigInfo signature = null;
+        public long spaceNeeded = 0;      // 预计写出（字节）
+        public long spaceRequired = 0;    // 含余量
+        public long spaceAvailable = -1;  // 探测到的可用空间，-1 表示未探测
     }
 
     // ---------------------------------------------------------------------
@@ -211,6 +223,7 @@ public final class SplitCore {
             byte[] in = new byte[BUF], outBuf = new byte[BUF];
             if (e.method == 0) { // STORED：原样搬运，不解压、不改动一个字节
                 while (remaining > 0) {
+                    if (cb != null && cb.isCancelled()) throw new CancelledException();
                     int n = (int) Math.min(BUF, remaining);
                     raf.readFully(in, 0, n);
                     out.write(in, 0, n);
@@ -224,6 +237,7 @@ public final class SplitCore {
                 Inflater inf = new Inflater(true);
                 try {
                     while (remaining > 0) {
+                        if (cb != null && cb.isCancelled()) throw new CancelledException();
                         int n = (int) Math.min(BUF, remaining);
                         raf.readFully(in, 0, n);
                         inf.setInput(in, 0, n);
@@ -268,10 +282,16 @@ public final class SplitCore {
             File parent = dest.getParentFile();
             if (parent != null) parent.mkdirs();
             OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), BUF);
+            boolean cancelled = false;
             try {
                 return extractTo(e, out, cb, label, base, span);
+            } catch (CancelledException ce) {
+                cancelled = true;
+                throw ce;
             } finally {
                 out.close();
+                // 必须先关流再删：Windows 上删不了被占用的文件
+                if (cancelled) dest.delete();
             }
         }
 
@@ -596,10 +616,28 @@ public final class SplitCore {
             cb.log("内置模块：" + d.modules.size() + " 个");
             for (String n : d.notes) cb.log("  · " + n);
 
+            // 0) 磁盘空间预检：必须在写任何文件之前，失败时不留半成品
+            long needed = estimateOutputBytes(z, d, opt);
+            SpaceInfo space = checkSpace(outDir, needed);
+            res.spaceNeeded = space.needed;
+            res.spaceRequired = space.required;
+            res.spaceAvailable = space.available;
+            if (opt.skipSpaceCheck) {
+                cb.log("已跳过空间预检");
+            } else if (!space.ok) {
+                throw new IOException(space.message);
+            } else if (space.available > 0) {
+                cb.log("空间预检通过：需 " + humanBytes(space.required)
+                        + "，可用 " + humanBytes(space.available));
+            } else {
+                cb.log("空间预检：无法读取可用空间，已跳过");
+            }
+
             outDir.mkdirs();
             String stem = safeStem(ld.displayName);
 
             // 1) 原版软件：STORED 大块，逐字节原样导出
+            checkCancel(cb);
             if (d.originEntry != null) {
                 Entry oe = z.find(d.originEntry);
                 String name = stem + "_原版.apk";
@@ -631,6 +669,7 @@ public final class SplitCore {
 
             // 2) 内置模块
             for (int i = 0; i < d.modules.size(); i++) {
+                checkCancel(cb);
                 String entry = d.modules.get(i);
                 Entry e = z.find(entry);
                 String name = new File(entry).getName();
@@ -647,6 +686,7 @@ public final class SplitCore {
             // 3) 注入组件（可选）
             if (opt.exportInjected) {
                 for (String entry : d.injected) {
+                    checkCancel(cb);
                     if (entry.endsWith("/") || entry.endsWith("/origin.apk")) continue;
                     if (entry.contains("/modules/") && entry.toLowerCase().endsWith(".apk")) continue;
                     Entry e = z.find(entry);
@@ -663,6 +703,8 @@ public final class SplitCore {
                         // 注入组件都是小文件，不单独刷进度，避免每个文件都重跑一遍百分比
                         Verify v = z.extractToFile(e, dest, null, "", 0, 0);
                         res.files.add(makeOut("injected", safe, dest, e.name, v, "修补器注入的运行时组件"));
+                    } catch (CancelledException ce) {
+                        throw ce;   // 取消不是"导出失败"
                     } catch (Exception ex) {
                         res.warnings.add("注入组件 " + entry + " 导出失败：" + ex.getMessage());
                     }
@@ -683,9 +725,81 @@ public final class SplitCore {
         }
     }
 
+    /** 阶段边界上的取消检查。 */
+    static void checkCancel(Progress cb) throws CancelledException {
+        if (cb != null && cb.isCancelled()) throw new CancelledException();
+    }
+
+    /**
+     * 估算本次拆分会写出的字节数。
+     * 必须与 split() 里的导出条件逐条对齐，否则预检会低估：
+     * 输出都是**解压后**的原始大小，所以直接累加 usize。
+     */
+    static long estimateOutputBytes(Zip z, Detection d, Options opt) {
+        long total = 0;
+        if (d.originEntry != null) {
+            Entry e = z.find(d.originEntry);
+            if (e != null) total += e.usize;
+        }
+        for (String m : d.modules) {
+            Entry e = z.find(m);
+            if (e != null) total += e.usize;
+        }
+        if (opt.exportInjected) {
+            for (String entry : d.injected) {
+                if (entry.endsWith("/") || entry.endsWith("/origin.apk")) continue;
+                if (entry.contains("/modules/") && entry.toLowerCase().endsWith(".apk")) continue;
+                Entry e = z.find(entry);
+                if (e == null || e.usize > 64L * 1048576) continue;
+                total += e.usize;
+            }
+        }
+        return total;
+    }
+
+    /** 最近的已存在祖先目录：输出目录还没建时也能探测所在分区。 */
+    static File existingAncestor(File f) {
+        File cur = f;
+        while (cur != null && !cur.exists()) cur = cur.getParentFile();
+        return cur;
+    }
+
+    public static String humanBytes(long n) {
+        if (n >= 1L << 30) return String.format(java.util.Locale.US, "%.2f GB", n / (double) (1L << 30));
+        if (n >= 1048576) return String.format(java.util.Locale.US, "%.2f MB", n / 1048576.0);
+        return String.format(java.util.Locale.US, "%.1f KB", n / 1024.0);
+    }
+
+    /** 空间预检结果；fulfilled=false 时 message 是给用户看的中止原因。 */
+    public static class SpaceInfo {
+        public long needed, margin, required, available;
+        public boolean ok = true;
+        public String message = "";
+    }
+
+    /** 检查输出目录所在分区的可用空间；探测不到时按放行处理。 */
+    public static SpaceInfo checkSpace(File outDir, long needed) {
+        SpaceInfo s = new SpaceInfo();
+        s.needed = needed;
+        s.margin = Math.max(32L * 1048576, needed / 20);  // 至少 32 MB，或需求的 5%
+        s.required = needed + s.margin;
+        File probe = existingAncestor(outDir);
+        s.available = probe == null ? -1 : probe.getUsableSpace();
+        if (s.available > 0 && s.available < s.required) {
+            s.ok = false;
+            s.message = "磁盘空间不足，已中止（未写入任何文件）。\n"
+                    + "  需要约 " + humanBytes(s.required)
+                    + "（输出 " + humanBytes(s.needed)
+                    + " + 余量 " + humanBytes(s.margin) + "）\n"
+                    + "  可用仅 " + humanBytes(s.available) + "\n"
+                    + "  目标位置：" + outDir.getAbsolutePath() + "\n"
+                    + "请清理空间，或选择可用空间更大的目录后重试。";
+        }
+        return s;
+    }
+
     private static OutFile makeOut(String role, String name, File dest, String entry,
-                                   Verify v, String note) {
-        OutFile f = new OutFile();
+                                   Verify v, String note) {        OutFile f = new OutFile();
         f.role = role; f.name = name; f.path = dest.getAbsolutePath();
         f.sourceEntry = entry; f.size = v.size; f.crcOk = v.crcOk;
         f.sha256 = v.sha256; f.note = note;
@@ -770,7 +884,11 @@ public final class SplitCore {
             if (i > 0) sb.append(", ");
             sb.append(q(r.warnings.get(i)));
         }
-        sb.append("],\n  \"config\": ").append(r.configJson.isEmpty() ? "{}" : r.configJson).append("\n");
+        sb.append("],\n");
+        sb.append("  \"space\": { \"needed\": ").append(r.spaceNeeded)
+          .append(", \"required\": ").append(r.spaceRequired)
+          .append(", \"available\": ").append(r.spaceAvailable).append(" },\n");
+        sb.append("  \"config\": ").append(r.configJson.isEmpty() ? "{}" : r.configJson).append("\n");
         sb.append("}\n");
         return sb.toString();
     }

@@ -1,6 +1,7 @@
 package top.nkbe.splitpatch;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
@@ -54,7 +55,9 @@ public class MainActivity extends Activity {
     private static final int WARN = 0xFFF0B455;
 
     private TextView tvFile, tvStatus, tvLog;
-    private Button btnPick, btnSplit, btnShare;
+    private Button btnPick, btnSplit, btnShare, btnCancel;
+    private final java.util.concurrent.atomic.AtomicBoolean cancelFlag =
+            new java.util.concurrent.atomic.AtomicBoolean(false);   // 跨线程的取消信号
     private CheckBox chkInjected, chkManifest;
     private ProgressBar progress;
     private LinearLayout results;
@@ -119,12 +122,25 @@ public class MainActivity extends Activity {
                 "记录来源、大小、SHA-256 与 CRC 校验，便于核对", true);
         box.addView(optCard, cardLp());
 
+        LinearLayout runRow = new LinearLayout(this);
+        runRow.setOrientation(LinearLayout.HORIZONTAL);
         btnSplit = button("② 开始拆分", true);
-        box.addView(btnSplit, fullLp(dp(14), dp(6)));
+        runRow.addView(btnSplit, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         enableButton(btnSplit, false);
         btnSplit.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { startSplit(); }
         });
+        btnCancel = button("取消", false);
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cancelLp.leftMargin = dp(8);
+        runRow.addView(btnCancel, cancelLp);
+        enableButton(btnCancel, false);
+        btnCancel.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { requestCancel(); }
+        });
+        box.addView(runRow, fullLp(dp(14), dp(6)));
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
@@ -154,7 +170,8 @@ public class MainActivity extends Activity {
         tvLog.setPadding(dp(10), dp(8), dp(10), dp(8));
         box.addView(tvLog, fullLp(0, 0));
 
-        TextView foot = text("拆分出的原版 APK 含原厂签名；若已装修补版，需先卸载再安装。", 11, 0xFF6B7280, false);
+        TextView foot = text("还原包是修补器内嵌的原始字节，签名状态以「签名核对」结果为准；"
+                + "若已装签名不同的修补版，需先卸载再安装。", 11, 0xFF6B7280, false);
         foot.setPadding(0, dp(16), 0, 0);
         box.addView(foot);
 
@@ -288,6 +305,22 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** 查询所选文件的字节数；拿不到返回 -1（部分 provider 不提供 SIZE）。 */
+    private long querySize(Uri uri) {
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri, null, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.SIZE);
+                if (idx >= 0 && !c.isNull(idx)) return c.getLong(idx);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        return -1;
+    }
+
     private String queryName(Uri uri) {
         Cursor c = null;
         try {
@@ -314,6 +347,27 @@ public class MainActivity extends Activity {
             int dot = name.lastIndexOf('.');
             if (dot > 0) ext = name.substring(dot);
             File dst = new File(getCacheDir(), "input" + ext.toLowerCase());
+            // 复制前先看空间：247 MB 的包光复制就可能失败，别让用户等到一半才报错
+            long known = querySize(uri);
+            long usable = getCacheDir().getUsableSpace();
+            if (known > 0 && usable > 0 && usable < known + 32L * 1048576) {
+                final String msg = "所选文件约 " + SplitCore.humanBytes(known)
+                        + "，缓存可用仅 " + SplitCore.humanBytes(usable)
+                        + "。\n\n请清理空间后重试。";
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        log("✗ 空间不足，已中止：" + SplitCore.humanBytes(known)
+                                + " 的文件需要更多可用空间");
+                        setStatus("空间不足，已中止", 0);
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("可用空间不足")
+                                .setMessage(msg)
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                });
+                return;
+            }
             in = getContentResolver().openInputStream(uri);
             if (in == null) throw new IOException("无法读取所选文件");
             out = new FileOutputStream(dst);
@@ -367,6 +421,8 @@ public class MainActivity extends Activity {
         enableButton(btnPick, false);
         enableButton(btnSplit, false);
         enableButton(btnShare, false);
+        cancelFlag.set(false);
+        enableButton(btnCancel, true);
         results.removeAllViews();
         exportedUris.clear();
         log("────────────────────────────");
@@ -376,6 +432,14 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() { doSplit(input, exportInjected, makeManifest); }
         }).start();
+    }
+
+    private void requestCancel() {
+        if (!busy) return;
+        cancelFlag.set(true);
+        enableButton(btnCancel, false);
+        tvStatus.setText("正在取消…");
+        log("已请求取消：最多再写 1 MB 就会停下，正在写的那一个大文件会被删除。");
     }
 
     private void doSplit(File input, boolean exportInjected, boolean makeManifest) {
@@ -396,6 +460,7 @@ public class MainActivity extends Activity {
                 });
             }
             public void log(final String msg) { MainActivity.this.log(msg); }
+            public boolean isCancelled() { return cancelFlag.get(); }
         };
 
         try {
@@ -430,6 +495,14 @@ public class MainActivity extends Activity {
                 }
             });
             log("完成 ✓ 共导出 " + count + " 个文件");
+        } catch (final SplitCore.CancelledException ce) {
+            log("已取消 · 未生成清单，正在写的那一个文件已删除");
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    progress.setProgress(0);
+                    tvStatus.setText("已取消");
+                }
+            });
         } catch (final Exception e) {
             log("拆分失败：" + e);
             runOnUiThread(new Runnable() {
@@ -444,6 +517,7 @@ public class MainActivity extends Activity {
                 public void run() {
                     enableButton(btnPick, true);
                     enableButton(btnSplit, true);
+                    enableButton(btnCancel, false);
                 }
             });
             deleteRecursively(outDir);   // 缓存里的中间产物，导出后即可清掉

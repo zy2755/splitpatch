@@ -56,6 +56,9 @@ class App:
         self.root = root
         self.q: queue.Queue = queue.Queue()
         self.busy = False
+        # 取消信号用 Event（线程安全），绝不把 tk 变量递给后台线程
+        self.cancel_evt = threading.Event()
+        self._cancellable = False
 
         # 分析结果缓存：拆一个 200MB+ 的分发包要展开一次 APK，
         # 「分析」后紧接着「拆分」就别重复展开了。
@@ -158,6 +161,9 @@ class App:
         self.btn_analyze.pack(side="left")
         self.btn_split = self.mkbutton(bar, "开始拆分", self.start_split, accent=True)
         self.btn_split.pack(side="left", padx=8)
+        self.btn_cancel = self.mkbutton(bar, "取消", self.request_cancel, small=True)
+        self.btn_cancel.pack(side="left", padx=(0, 4))
+        self.btn_cancel.config(state="disabled")
         self.btn_open = self.mkbutton(bar, "打开输出目录", self.open_output, small=True)
         self.btn_open.pack(side="left", padx=4)
         self.btn_report = self.mkbutton(bar, "查看报告", self.open_report, small=True)
@@ -341,9 +347,18 @@ class App:
         self._start(self._work_analyze)
 
     def start_split(self):
-        self._start(self._work_split)
+        self._start(self._work_split, cancellable=True)
 
-    def _start(self, target):
+    def request_cancel(self):
+        """点了取消：只置位，真正的停止由后台线程在下一个分块处发现。"""
+        if not (self.busy and self._cancellable):
+            return
+        self.cancel_evt.set()
+        self.btn_cancel.config(state="disabled")
+        self.var_status.set("正在取消…")
+        self.log("已请求取消：最多再写 1 MB 就会停下，正在写的文件会被删掉。", "warn")
+
+    def _start(self, target, cancellable=False):
         if self.busy:
             return
         src = self.var_input.get().strip()
@@ -360,7 +375,10 @@ class App:
             "export_injected": bool(self.var_injected.get()),
             "export_payload": bool(self.var_payload.get()),
             "make_report": bool(self.var_report.get()),
+            "cancel": self.cancel_evt.is_set,
         }
+        self.cancel_evt.clear()
+        self._cancellable = cancellable
         self.set_busy(True)
         self.log("─" * 46, "muted")
         threading.Thread(target=target, args=(ctx,), daemon=True).start()
@@ -370,6 +388,9 @@ class App:
         state = "disabled" if flag else "normal"
         for b in (self.btn_analyze, self.btn_split, self.btn_auto):
             b.config(state=state)
+        # 只有「拆分」能取消；分析阶段按钮保持禁用，免得点了没反应
+        self.btn_cancel.config(
+            state="normal" if (flag and self._cancellable) else "disabled")
         if flag:
             self.pb["value"] = 0
             self.var_status.set("处理中…")
@@ -402,6 +423,9 @@ class App:
             for n in det.notes:
                 self._emit(f"  · {n}", "muted")
             self.q.put(("done_analyze", None))
+        except sp.SplitError as exc:
+            # 可预期的失败（空间不足、包格式不对）不需要堆栈，直接给一句人话
+            self.q.put(("error", (str(exc), "")))
         except Exception as exc:
             self.q.put(("error", (str(exc), traceback.format_exc())))
 
@@ -432,10 +456,16 @@ class App:
                 export_injected=ctx["export_injected"],
                 export_payload=ctx["export_payload"],
                 make_report=ctx["make_report"],
+                cancel=ctx["cancel"],
                 log=self._emit,
                 progress=self._progress(),
             )
             self.q.put(("done_split", result))
+        except sp.SplitCancelled:
+            self.q.put(("cancelled", None))
+        except sp.SplitError as exc:
+            # 可预期的失败（空间不足、包格式不对）不需要堆栈，直接给一句人话
+            self.q.put(("error", (str(exc), "")))
         except Exception as exc:
             self.q.put(("error", (str(exc), traceback.format_exc())))
 
@@ -465,6 +495,12 @@ class App:
             self.pb["value"] = 100
             self.var_status.set("分析完成 · 点「开始拆分」即可导出")
             self.log("分析完成 ✓ 已缓存展开结果，拆分时不会重复解压。", "ok")
+        elif kind == "cancelled":
+            self.set_busy(False)
+            self.pb["value"] = 0
+            self.var_status.set("已取消")
+            self.log("已取消 · 未生成清单，输出目录可能不完整；"
+                     "已完成的大文件会保留，正在写的那一个已删除。", "warn")
         elif kind == "done_split":
             self.set_busy(False)
             self.pb["value"] = 100
@@ -496,7 +532,8 @@ class App:
             self.set_busy(False)
             self.var_status.set("出错了，详见日志")
             self.log(f"错误：{msg}", "bad")
-            self.log(tb.strip(), "muted")
+            if tb.strip():
+                self.log(tb.strip(), "muted")
             messagebox.showerror("拆分失败", msg)
 
     def show_detection(self, det: sp.Detection):

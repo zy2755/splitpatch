@@ -48,6 +48,7 @@ NPatch / LSPatch 的集成模式会把 Xposed 模块（例如「哔哩哔哩漫�
 python SplitPatch/splitpatch.py "内置模块.zip" -o ./out
 python SplitPatch/splitpatch.py patched.apk --export-injected   # 连 loader/so/config 一起导出
 python SplitPatch/splitpatch.py patched.apk --dry-run            # 只检测结构，不写文件
+python SplitPatch/splitpatch.py patched.apk --ignore-space       # 跳过磁盘空间预检
 ```
 
 ### Android
@@ -135,6 +136,51 @@ CPython 3.13+ 的 `zipfile` 会检测这种重叠并抛
 
 ---
 
+## 磁盘空间预检
+
+221 MB 的原版还原出来就是 241 MB，磁盘不够时写到一半才失败最难受，所以写入**之前**先算一遍：
+
+- **估多少**：原版 + 各模块 +（勾选时）注入组件，按中央目录里**解压后**的大小累加
+- **留多少余量**：`max(32 MiB, 估算值的 5%)`，给 manifest、报告和文件系统元数据
+- **不够怎么办**：直接中止，**不创建输出目录、不写任何文件**，并把「需要多少 / 可用多少 / 目标位置」写清楚
+- 探测的是输出目录所在分区（目录还没建时会向上找最近的已存在祖先）
+- 探测本身失败（权限、网络盘）不会拦你，按放行处理，只在日志里说一声
+
+```bash
+python SplitPatch/splitpatch.py big.apk -o D:\out        # 自动预检
+python SplitPatch/splitpatch.py big.apk --dry-run        # 先把估算和可用空间打出来
+python SplitPatch/splitpatch.py big.apk --ignore-space   # 确实要跳过（不推荐）
+```
+
+Android 版检查两道：**复制到缓存之前**先比对文件大小与缓存可用空间（247 MB 的包光复制就可能失败），
+**开始拆分之前**再查一次输出空间。结果写入 `manifest.json` 的 `space` 字段：
+
+```json
+"space": { "needed": 242467562, "required": 276021994, "available": 19997802496 }
+```
+
+`needed` 是预计写出、`required` 含余量、`available` 是探测到的可用空间（`-1` 表示没探到）。
+
+---
+
+## 取消与中断
+
+大包拆到一半发现选错目录、或者想换个输出位置，不用等它跑完：
+
+- **桌面版**：「开始拆分」旁边就是「取消」。点下去最多再写 **1 MB** 就会停，正在写的那一个文件
+  会被删掉；已经完成的产物保留，**不会生成 `manifest.json`**——没有清单就等于"这次不完整"，一眼能看出来
+- **命令行**：`Ctrl+C` 效果相同（退出码 130），同样会清掉半截文件
+- **Android 版**：也是「开始拆分」旁边的「取消」，状态栏变「已取消」，不弹失败框
+- 取消后可以立刻重跑，同一个输出目录照常使用
+- 「分析结构」阶段不支持取消——它只读中央目录，通常一两秒就结束，加按钮反而增加困惑
+
+```bash
+python SplitPatch/splitpatch.py big.apk -o D://out
+# 跑起来后按 Ctrl+C
+```
+
+---
+
 ## 目录结构
 
 ```
@@ -188,8 +234,10 @@ python Android/build_apk.py
 python -m unittest discover -s tests -v
 ```
 
-覆盖两块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等），
-以及端到端的「恶意包不能把文件写到输出目录之外」；另附一条正常包的字节级还原冒烟测试。
+共 37 项，覆盖五块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
+「恶意包不能把文件写到输出目录之外」；签名证书解析与 match / mismatch / unknown 三种结论；
+磁盘空间估算与「空间不足时不留下任何文件」；取消后「不留半截文件、不生成清单」；
+以及一条正常包的字节级还原冒烟测试。
 
 ---
 
@@ -207,7 +255,7 @@ python -m unittest discover -s tests -v
 
 ## 版本
 
-`v1.2.0` · 新增签名核对（还原包与 `config.originalSignature` 比对，三态结论）· Windows GUI + 原生 Android App · 引擎 v1.2.0
+`v1.3.0` · 新增磁盘空间预检与取消按钮（写入前估算；中途可中断且不留半成品）· Windows GUI + 原生 Android App · 引擎 v1.3.0
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

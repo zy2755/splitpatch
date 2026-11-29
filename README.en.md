@@ -57,6 +57,7 @@ path. Command-line usage:
 python SplitPatch/splitpatch.py "embedded.zip" -o ./out
 python SplitPatch/splitpatch.py patched.apk --export-injected   # also export loader / so / config
 python SplitPatch/splitpatch.py patched.apk --dry-run            # detect only, write nothing
+python SplitPatch/splitpatch.py patched.apk --ignore-space       # skip the free-space preflight
 ```
 
 ### Android
@@ -162,6 +163,66 @@ certificate is the same one, not whether the package contents are intact.
 
 ---
 
+## Free-space preflight
+
+A 221 MB package expands to a 241 MB original, and running out of disk halfway
+through is the worst possible failure. So the tool does the maths **before**
+writing anything:
+
+- **What it counts**: original + every module + injected components (when that
+  option is on), summed from the *uncompressed* sizes in the central directory
+- **Headroom**: `max(32 MiB, 5% of the estimate)` for the manifest, the report
+  and filesystem metadata
+- **When it doesn't fit**: it aborts **without creating the output directory or
+  writing a single byte**, and tells you how much is needed, how much is
+  available and where it looked
+- It probes the filesystem that will hold the output (walking up to the nearest
+  existing ancestor if the directory doesn't exist yet)
+- If probing itself fails (permissions, network share) the split is allowed to
+  proceed; the log just says so
+
+```bash
+python SplitPatch/splitpatch.py big.apk -o D:\out        # preflight runs automatically
+python SplitPatch/splitpatch.py big.apk --dry-run        # print the estimate and free space first
+python SplitPatch/splitpatch.py big.apk --ignore-space   # skip it (not recommended)
+```
+
+The Android app checks twice: **before copying** the picked file into cache
+(a 247 MB package can fail on the copy alone) and **before splitting**, against
+the output volume. The result lands in `manifest.json`:
+
+```json
+"space": { "needed": 242467562, "required": 276021994, "available": 19997802496 }
+```
+
+`needed` is the projected output, `required` includes headroom, and `available`
+is what was detected (`-1` means it could not be read).
+
+---
+
+## Cancelling
+
+Halfway through a 240 MB restore you may realise the output folder was wrong.
+You don't have to wait:
+
+- **Desktop**: a **Cancel** button sits next to *Start split*. It stops within
+  **1 MB**, deletes the file it was writing, keeps whatever already finished, and
+  **does not write `manifest.json`** — no manifest means "this run is incomplete",
+  which is easy to spot
+- **CLI**: `Ctrl+C` does the same (exit code 130) and also removes the partial file
+- **Android**: same Cancel button; the status line switches to 已取消 (cancelled)
+  instead of showing a failure dialog
+- Re-running straight after a cancel is fine — the same output folder works
+- The *Analyze* step is not cancellable: it only reads the central directory and
+  is over in a second or two, so a button there would just be confusing
+
+```bash
+python SplitPatch/splitpatch.py big.apk -o D://out
+# press Ctrl+C while it runs
+```
+
+---
+
 ## Project layout
 
 ```
@@ -220,10 +281,13 @@ dependencies:
 python -m unittest discover -s tests -v
 ```
 
-They cover ZIP entry-name sanitisation (`../`, absolute paths, drive letters,
-UNC prefixes, control characters) and end-to-end checks that a malicious
-archive cannot write outside the output directory, plus a smoke test that a
-normal package is still restored byte-for-byte.
+37 tests across five areas: ZIP entry-name sanitisation (`../`, absolute paths,
+drive letters, UNC prefixes, control characters) with end-to-end checks that a
+malicious archive cannot write outside the output directory; signature parsing
+and the match / mismatch / unknown verdicts; the free-space estimate and the
+"abort without leaving any file behind" guarantee; cancellation leaving no
+half-written file and no manifest; plus a smoke test that a normal package is
+still restored byte-for-byte.
 
 ---
 
@@ -247,7 +311,7 @@ normal package is still restored byte-for-byte.
 
 ## Version
 
-`v1.2.0` · Signature verification (restored APK vs `config.originalSignature`, three-state verdict) · Windows GUI + native Android app · engine v1.2.0
+`v1.3.0` · Free-space preflight and a Cancel button (estimates first, stops mid-run without leftovers) · Windows GUI + native Android app · engine v1.3.0
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

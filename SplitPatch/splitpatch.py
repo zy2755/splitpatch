@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -74,6 +74,10 @@ APK_SUFFIXES = {".apk", ".apks", ".xapk", ".zip"}
 
 class SplitError(Exception):
     """可预期的、需要展示给用户的错误。"""
+
+
+class SplitCancelled(SplitError):
+    """用户主动取消。与真正的错误区分开，界面上不该当报错弹。"""
 
 
 # ---------------------------------------------------------------------------
@@ -145,14 +149,21 @@ def extract_entry_raw(
     info: zipfile.ZipInfo,
     dest: Path,
     progress: Callable[[str, float], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> dict:
-    """大条目专用：边读边写到 dest，同时算 CRC32 / SHA-256，返回校验信息。"""
+    """大条目专用：边读边写到 dest，同时算 CRC32 / SHA-256，返回校验信息。
+
+    cancel 会在每个分块（1 MiB）之间检查一次，所以 240 MB 的包也能在
+    一秒内停下来，而不是等整块写完。
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     crc = 0
     sha = hashlib.sha256()
     written = 0
     with open(dest, "wb") as out:
         for buf in iter_entry_raw(raw_fp, info):
+            if cancel is not None and cancel():
+                raise SplitCancelled("已取消")
             out.write(buf)
             crc = zlib.crc32(buf, crc)
             sha.update(buf)
@@ -779,6 +790,119 @@ def _safe_join(base: Path, rel: str) -> Path | None:
     return dest
 
 
+_SPACE_MARGIN_MIN = 32 * 1048576  # 32 MiB：manifest / 报告 / 文件系统元数据的余量
+_SPACE_BIG_ENTRY = 64 * 1048576  # 与注入组件导出的兜底阈值保持一致
+
+
+def _human(n: int) -> str:
+    """把字节数写成人看的大小（GB / MB / KB）。"""
+    if n >= 1 << 30:
+        return f"{n / (1 << 30):.2f} GB"
+    if n >= 1048576:
+        return f"{n / 1048576:.2f} MB"
+    return f"{n / 1024:.1f} KB"
+
+
+def estimate_output_bytes(
+    pkg: Package,
+    det: Detection,
+    *,
+    export_injected: bool = False,
+    export_payload: bool = False,
+) -> int:
+    """估算本次拆分会写出多少字节。
+
+    必须与 split() 里的导出条件逐条对齐，否则预检会低估：
+    输出都是**解压后**的原始大小，所以直接用中央目录里的 file_size 累加。
+    """
+    total = 0
+
+    if det.origin_entry:
+        try:
+            total += pkg.zf.getinfo(det.origin_entry).file_size
+        except KeyError:
+            pass
+
+    for entry in det.module_entries:
+        try:
+            total += pkg.zf.getinfo(entry).file_size
+        except KeyError:
+            pass
+
+    if export_injected:
+        for entry in det.injected_entries:
+            if entry.endswith("/") or entry.endswith("/origin.apk"):
+                continue
+            if "/modules/" in entry and entry.lower().endswith(".apk"):
+                continue
+            try:
+                size = pkg.zf.getinfo(entry).file_size
+            except KeyError:
+                continue
+            if size > _SPACE_BIG_ENTRY:
+                continue
+            total += size
+
+    if export_payload and not det.origin_entry:
+        for info in pkg.zf.infolist():
+            n = info.filename
+            if n.endswith("/") or n.startswith(det.prefix) or n.startswith("META-INF/"):
+                continue
+            total += info.file_size
+
+    return total
+
+
+def _existing_ancestor(path: Path) -> Path:
+    """找到 path 最近的已存在祖先；输出目录还没建时也能探测所在磁盘。"""
+    cur = path
+    while not cur.exists():
+        parent = cur.parent
+        if parent == cur:  # 到根了
+            break
+        cur = parent
+    return cur
+
+
+def check_free_space(out: Path, needed: int, *, margin: int | None = None) -> dict:
+    """检查输出所在磁盘的可用空间，返回一份可写进清单的字典。"""
+    probe = _existing_ancestor(out)
+    try:
+        usage = shutil.disk_usage(probe)
+        available = usage.free
+        error = None
+    except OSError as exc:  # 探测失败不该拦住拆分本身
+        return {
+            "ok": True, "path": str(probe), "needed": needed,
+            "required": needed, "margin": 0, "available": None,
+            "note": f"无法读取磁盘可用空间（{exc}），已跳过预检",
+        }
+
+    if margin is None:
+        margin = max(_SPACE_MARGIN_MIN, needed // 20)  # 至少 32 MiB，或需求的 5%
+    required = needed + margin
+    return {
+        "ok": available >= required,
+        "path": str(probe),
+        "needed": needed,
+        "margin": margin,
+        "required": required,
+        "available": available,
+    }
+
+
+def _space_error(space: dict, out: Path) -> SplitError:
+    return SplitError(
+        "磁盘空间不足，已中止（未写入任何文件）。\n"
+        f"  需要约 {_human(space['required'])}"
+        f"（输出 {_human(space['needed'])} + 余量 {_human(space['margin'])}）\n"
+        f"  可用仅 {_human(space['available'] or 0)}\n"
+        f"  目标位置：{out}\n"
+        "请清理空间，或换一个可用空间更大的输出目录后重试。\n"
+        "（确实要跳过预检可加 --ignore-space）"
+    )
+
+
 def split(
     pkg: Package,
     det: Detection,
@@ -787,13 +911,18 @@ def split(
     export_injected: bool = False,
     export_payload: bool = False,
     make_report: bool = True,
+    check_space: bool = True,
+    cancel: Callable[[], bool] | None = None,
     log: Callable[[str], None] = print,
     progress: Callable[[str, float], None] | None = None,
 ) -> dict:
-    """执行拆分，返回完整结果字典（同时写 manifest.json 与 HTML 报告）。"""
+    """执行拆分，返回完整结果字典（同时写 manifest.json 与 HTML 报告）。
+
+    cancel: 无参回调，返回 True 表示用户已请求取消。取消会抛 SplitCancelled，
+    并删掉正在写的那半个文件；已完成的产物保留（清单不会生成，所以一眼能看出不完整）。
+    """
     assert pkg.zf is not None and pkg.raw_fp is not None
     out = Path(outdir).expanduser()
-    out.mkdir(parents=True, exist_ok=True)
     items: list[OutputItem] = []
     warnings: list[str] = []
     signature: dict | None = None
@@ -803,13 +932,50 @@ def split(
         if progress:
             progress(text, pct)
 
+    def stopped() -> None:
+        """每个阶段、每个文件、每个分块之间都可以在这里被打断。"""
+        if cancel is not None and cancel():
+            raise SplitCancelled("已取消")
+
+    def take(info: zipfile.ZipInfo, dest: Path,
+             prog: Callable[[str, float], None] | None = None) -> dict:
+        """导出单个条目；被取消时删掉写了一半的文件，别留 200 MB 垃圾。"""
+        stopped()
+        try:
+            return extract_entry_raw(pkg.raw_fp, info, dest, prog, cancel=cancel)
+        except (SplitCancelled, KeyboardInterrupt):
+            try:
+                dest.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    # ---- 0. 磁盘空间预检（写任何文件之前）---------------------------------
+    needed = estimate_output_bytes(
+        pkg, det, export_injected=export_injected, export_payload=export_payload)
+    if check_space:
+        space = check_free_space(out, needed)
+        if not space["ok"]:
+            raise _space_error(space, out)  # 此时输出目录还没建，没有半成品
+        if space.get("available") is None:
+            tick("空间预检：" + space.get("note", "已跳过"), 0.01)
+        else:
+            tick(f"空间预检通过：需 {_human(space['required'])}，"
+                 f"可用 {_human(space['available'])}（{space['path']}）", 0.01)
+    else:
+        space = {"ok": True, "skipped": True, "needed": needed,
+                 "required": needed, "margin": 0, "available": None}
+        tick("已跳过空间预检（--ignore-space）", 0.01)
+
+    out.mkdir(parents=True, exist_ok=True)
+
     # ---- 1. 原版软件 ------------------------------------------------------
     if det.origin_entry:
         info = pkg.zf.getinfo(det.origin_entry)
         name = f"{_safe_stem(pkg.display_name)}_原版.apk"
         dest = out / "原版软件" / name
         tick(f"还原原版软件 → 原版软件/{name}", 0.05)
-        verify = extract_entry_raw(pkg.raw_fp, info, dest, progress)
+        verify = take(info, dest, progress)
         stats = _apk_stats(dest)
         if not verify["crc_ok"]:
             warnings.append("原版 APK 的 CRC 与中央目录不一致，文件可能已损坏，请勿直接安装。")
@@ -841,11 +1007,12 @@ def split(
     # ---- 2. 内置模块 ------------------------------------------------------
     total_mods = len(det.module_entries)
     for idx, entry in enumerate(det.module_entries):
+        stopped()
         info = pkg.zf.getinfo(entry)
         name = Path(entry).name
         dest = out / "内置模块" / name
         tick(f"提取内置模块 {idx + 1}/{total_mods}：{name}", 0.6 + 0.2 * idx / max(1, total_mods))
-        verify = extract_entry_raw(pkg.raw_fp, info, dest, progress)
+        verify = take(info, dest, progress)
         stats = _apk_stats(dest)
         if not verify["crc_ok"]:
             warnings.append(f"模块 {name} 的 CRC 校验不通过。")
@@ -861,6 +1028,7 @@ def split(
     # ---- 3. 注入组件（可选） ----------------------------------------------
     if export_injected:
         for entry in det.injected_entries:
+            stopped()
             if entry.endswith("/"):
                 continue
             info = pkg.zf.getinfo(entry)
@@ -876,12 +1044,14 @@ def split(
                 warnings.append(f"跳过可疑条目（路径越界）：{entry}")
                 continue
             try:
-                verify = extract_entry_raw(pkg.raw_fp, info, dest, None)
+                verify = take(info, dest, None)
                 items.append(OutputItem(
                     role="injected", name=rel, path=str(dest), source_entry=entry,
                     size=verify["size"], sha256=verify["sha256"], crc_ok=verify["crc_ok"],
                     note="修补器注入的运行时组件",
                 ))
+            except SplitCancelled:
+                raise  # 取消要穿出去，不能被下面的兜底当成"导出失败"
             except Exception as exc:
                 warnings.append(f"注入组件 {entry} 导出失败：{exc}")
         tick("注入组件已导出", 0.9)
@@ -891,6 +1061,7 @@ def split(
         base = out / "软件内容"
         count = 0
         for info in pkg.zf.infolist():
+            stopped()
             n = info.filename
             if n.endswith("/") or n.startswith(det.prefix) or n.startswith("META-INF/"):
                 continue
@@ -899,8 +1070,10 @@ def split(
                 warnings.append(f"跳过可疑条目（路径越界）：{n}")
                 continue
             try:
-                extract_entry_raw(pkg.raw_fp, info, dest, None)
+                take(info, dest, None)
                 count += 1
+            except SplitCancelled:
+                raise
             except Exception:
                 pass
         tick(f"已导出 {count} 个非注入文件到 软件内容/（未签名，仅供分析）", 0.9)
@@ -925,6 +1098,7 @@ def split(
         "signature": signature,
         "injected_entries": det.injected_entries,
         "warnings": warnings,
+        "space": space,
         "output_dir": str(out),
     }
     (out / "manifest.json").write_text(
@@ -1104,6 +1278,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--export-payload", action="store_true",
                         help="无内嵌原版时，导出补丁包内的非注入散文件（仅供分析）")
     parser.add_argument("--no-report", action="store_true", help="不生成 HTML 报告")
+    parser.add_argument("--ignore-space", action="store_true",
+                        help="跳过磁盘空间预检（默认会在写入前检查可用空间）")
     parser.add_argument("--dry-run", action="store_true", help="只检测并打印结构，不写任何文件")
     parser.add_argument("--json", action="store_true", help="把最终结果以 JSON 打印到 stdout")
     args = parser.parse_args(argv)
@@ -1129,8 +1305,20 @@ def main(argv: list[str] | None = None) -> int:
             log(f"  · {n}")
 
         if args.dry_run:
-            print(json.dumps({"input": str(src), "detection": det.summary()},
-                             ensure_ascii=False, indent=2))
+            needed = estimate_output_bytes(
+                pkg, det,
+                export_injected=args.export_injected,
+                export_payload=args.export_payload)
+            space = check_free_space(outdir, needed) if not args.ignore_space else None
+            payload = {"input": str(src), "detection": det.summary(),
+                       "estimated_output_bytes": needed,
+                       "estimated_output": _human(needed)}
+            if space:
+                payload["space"] = space
+                log(f"\n空间预检：需 {_human(space['required'])}，"
+                    f"可用 {_human(space['available'] or 0)} -> "
+                    f"{'通过 ✓' if space['ok'] else '不足 ✗'}")
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
 
         result = split(
@@ -1138,6 +1326,7 @@ def main(argv: list[str] | None = None) -> int:
             export_injected=args.export_injected,
             export_payload=args.export_payload,
             make_report=not args.no_report,
+            check_space=not args.ignore_space,
             log=log,
         )
         if args.json:
@@ -1155,6 +1344,12 @@ def main(argv: list[str] | None = None) -> int:
             if result.get("report_path"):
                 log(f"  报告：{result['report_path']}")
         return 0
+    except SplitCancelled as exc:
+        print(f"{exc}（未生成清单，输出目录可能不完整）", file=sys.stderr)
+        return 130
+    except KeyboardInterrupt:
+        print("已取消（未生成清单，输出目录可能不完整）", file=sys.stderr)
+        return 130
     except SplitError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2
