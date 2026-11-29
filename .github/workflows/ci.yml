@@ -62,3 +62,11 @@ jobs:
           mkdir -p build/classes
           javac --release 8 -encoding UTF-8 -d build/classes \
             Android/app/java/top/nkbe/splitpatch/SplitCore.java
+
+      # Java 侧的行为自检：JSON 转义、清单瘦身、文件名净化、路径净化。
+      # 之前只有「编译通过」，这些纯逻辑全靠手工验，容易悄悄退化。
+      - name: 行为自检（JSON 转义 / 清单瘦身 / 文件名与路径净化）
+        run: |
+          javac --release 8 -encoding UTF-8 -cp build/classes -d build/classes \
+            scripts/java_smoke/top/nkbe/splitpatch/Smoke.java
+          java -cp build/classes top.nkbe.splitpatch.Smoke

@@ -23,6 +23,7 @@ import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -646,26 +647,36 @@ public final class SplitCore {
                 String name = stem + "_原版.apk";
                 File dest = new File(new File(outDir, "原版软件"), name);
                 cb.log("还原原版软件 → " + name);
-                Verify v = z.extractToFile(oe, dest, cb,
-                        "正在还原原版 " + (oe.usize / 1048576) + " MB", 5, 70);
-                OutFile f = makeOut("original", name, dest, oe.name, v,
-                        "修补器内嵌的原始 APK 字节；签名状态见「签名核对」");
-                fillApkStats(dest, f);
-                res.files.add(f);
-                if (!v.crcOk) res.warnings.add("原版 APK 的 CRC 与中央目录不一致，请勿直接安装。");
-                if (!f.apkValid) res.warnings.add("还原出的原版 APK 不是有效 ZIP。");
-
-                String cfgSig = jsonStr(d.configJson, "originalSignature");
-                res.signature = inspectSignature(dest, cfgSig);
-                if ("mismatch".equals(res.signature.match)) {
-                    res.warnings.add("签名核对不一致：" + res.signature.reason + "，请勿直接安装还原包。");
+                Verify v = null;
+                try {
+                    v = z.extractToFile(oe, dest, cb,
+                            "正在还原原版 " + (oe.usize / 1048576) + " MB", 5, 70);
+                } catch (CancelledException ce) {
+                    throw ce;
+                } catch (Exception ex) {
+                    // 原版写不出来也别把整次拆分废掉：模块照样导出
+                    res.warnings.add("原版软件导出失败：" + ex.getMessage() + "；模块仍会继续导出");
                 }
-                String verdict = "match".equals(res.signature.match) ? "一致 ✓"
-                        : "mismatch".equals(res.signature.match) ? "不一致 ✗" : "无法自动核对";
-                String scheme = res.signature.schemes.isEmpty()
-                        ? "无签名" : String.join("/", res.signature.schemes);
-                cb.log("签名核对：" + verdict + "（签名方案：" + scheme + "）");
-                if (res.signature.restoredCount == 0) cb.log("  " + res.signature.reason);
+                if (v != null) {
+                    OutFile f = makeOut("original", name, dest, oe.name, v,
+                            "修补器内嵌的原始 APK 字节；签名状态见「签名核对」");
+                    fillApkStats(dest, f);
+                    res.files.add(f);
+                    if (!v.crcOk) res.warnings.add("原版 APK 的 CRC 与中央目录不一致，请勿直接安装。");
+                    if (!f.apkValid) res.warnings.add("还原出的原版 APK 不是有效 ZIP。");
+
+                    String cfgSig = jsonStr(d.configJson, "originalSignature");
+                    res.signature = inspectSignature(dest, cfgSig);
+                    if ("mismatch".equals(res.signature.match)) {
+                        res.warnings.add("签名核对不一致：" + res.signature.reason + "，请勿直接安装还原包。");
+                    }
+                    String verdict = "match".equals(res.signature.match) ? "一致 ✓"
+                            : "mismatch".equals(res.signature.match) ? "不一致 ✗" : "无法自动核对";
+                    String scheme = res.signature.schemes.isEmpty()
+                            ? "无签名" : String.join("/", res.signature.schemes);
+                    cb.log("签名核对：" + verdict + "（签名方案：" + scheme + "）");
+                    if (res.signature.restoredCount == 0) cb.log("  " + res.signature.reason);
+                }
             } else {
                 res.warnings.add("该包未内嵌 origin.apk，无法还原原版软件；请从官方渠道获取原始安装包。");
             }
@@ -675,15 +686,25 @@ public final class SplitCore {
                 checkCancel(cb);
                 String entry = d.modules.get(i);
                 Entry e = z.find(entry);
-                String name = new File(entry).getName();
+                String raw = new File(entry).getName();
+                String name = safeFileName(raw);
+                if (!name.equals(raw)) {
+                    res.warnings.add("模块名含非法字符，已改写：" + raw + " → " + name);
+                }
                 File dest = new File(new File(outDir, "内置模块"), name);
                 cb.log("提取内置模块 " + (i + 1) + "/" + d.modules.size() + "：" + name);
-                Verify v = z.extractToFile(e, dest, cb, "提取模块 " + name, 78, 12);
-                OutFile f = makeOut("module", name, dest, e.name, v,
-                        "独立的 Xposed 模块 APK，可单独安装或用于重新集成");
-                fillApkStats(dest, f);
-                res.files.add(f);
-                if (!v.crcOk) res.warnings.add("模块 " + name + " CRC 校验不通过。");
+                try {
+                    Verify v = z.extractToFile(e, dest, cb, "提取模块 " + name, 78, 12);
+                    OutFile f = makeOut("module", name, dest, e.name, v,
+                            "独立的 Xposed 模块 APK，可单独安装或用于重新集成");
+                    fillApkStats(dest, f);
+                    res.files.add(f);
+                    if (!v.crcOk) res.warnings.add("模块 " + name + " CRC 校验不通过。");
+                } catch (CancelledException ce) {
+                    throw ce;   // 取消不是"这个模块坏了"
+                } catch (Exception ex) {
+                    res.warnings.add("模块 " + name + " 导出失败：" + ex.getMessage() + "；其余模块继续");
+                }
             }
 
             // 3) 注入组件（可选）
@@ -827,11 +848,38 @@ public final class SplitCore {
         }
     }
 
-    private static String safeStem(String name) {
-        int dot = name.lastIndexOf('.');
-        String s = dot > 0 ? name.substring(0, dot) : name;
-        s = s.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
-        return s.isEmpty() ? "output" : s;
+    private static final Set<String> WIN_RESERVED = new HashSet<String>(Arrays.asList(
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"));
+
+    /**
+     * 把条目名压成各平台都能创建的文件名（只保留最后一段）。
+     * Windows 不允许 &lt;&gt;:"/\|?* 与控制字符，也不允许结尾空格/点和 CON/NUL 这类设备名；
+     * 不净化的话，一个畸形条目就能让整次拆分在写文件时失败。
+     */
+    static String safeFileName(String name) {
+        if (name == null || name.isEmpty()) return "unnamed";
+        String base = new File(name.replace('\\', '/')).getName();
+        StringBuilder b = new StringBuilder(base.length());
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            if (c < 0x20 || c == 0x7f || "<>:\"/\\|?*".indexOf(c) >= 0) b.append('_');
+            else b.append(c);
+        }
+        String s = b.toString().trim();
+        while (s.endsWith(".")) s = s.substring(0, s.length() - 1);
+        if (s.isEmpty()) return "unnamed";
+        int dot = s.indexOf('.');
+        String stem = (dot < 0 ? s : s.substring(0, dot)).toUpperCase(Locale.ROOT);
+        if (WIN_RESERVED.contains(stem)) s = "_" + s;
+        return s;
+    }
+
+    static String safeStem(String name) {
+        String f = safeFileName(name);
+        int dot = f.lastIndexOf('.');
+        return dot > 0 ? f.substring(0, dot) : f;
     }
 
     /** 清单里单条字符串超过这个长度就折叠（originalSignature 是整张证书的 hex）。 */
@@ -946,10 +994,30 @@ public final class SplitCore {
         return sb.toString();
     }
 
-    private static String q(String s) {
+    /**
+     * JSON 字符串转义。RFC 8259 要求所有 U+0000–U+001F 必须转义，
+     * 否则 manifest.json 不是合法 JSON（文件名里出现制表符就够了）。
+     */
+    static String q(String s) {
         if (s == null) return "\"\"";
-        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"")
-                .replace("\n", "\\n").replace("\r", "") + "\"";
+        StringBuilder b = new StringBuilder(s.length() + 2);
+        b.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"':  b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n");  break;
+                case '\r': b.append("\\r");  break;
+                case '\t': b.append("\\t");  break;
+                case '\b': b.append("\\b");  break;
+                case '\f': b.append("\\f");  break;
+                default:
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
+        }
+        return b.append('"').toString();
     }
 
     private static void writeText(File f, String text) throws IOException {
@@ -1018,18 +1086,24 @@ public final class SplitCore {
         } catch (Exception ignored) {
         }
 
-        // v2 / v3：APK Signing Block
+        // v2 / v3 / v3.1：APK Signing Block
         try {
             Map<Integer, byte[]> pairs = readSigningBlock(apk);
             byte[] v2 = pairs.get(0x7109871A);
             if (v2 != null) {
                 s.schemes.add("v2");
-                certs.addAll(v2Certs(v2, false));
+                certs.addAll(v2Certs(v2));
             }
             byte[] v3 = pairs.get(0xF05368C0);
             if (v3 != null) {
                 s.schemes.add("v3");
-                certs.addAll(v2Certs(v3, true));
+                certs.addAll(v2Certs(v3));
+            }
+            // v3.1 = 密钥轮换，商店分发的 App 大量在用；signed data 布局与 v3 相同
+            byte[] v31 = pairs.get(0x1B93AD61);
+            if (v31 != null) {
+                s.schemes.add("v3.1");
+                certs.addAll(v2Certs(v31));
             }
         } catch (Exception ignored) {
         }
@@ -1187,7 +1261,12 @@ public final class SplitCore {
         return out;
     }
 
-    private static List<byte[]> v2Certs(byte[] value, boolean v3) throws IOException {
+    /**
+     * 解析 v2 / v3 / v3.1 签名块的 signers → signed data → certificates。
+     * 三者的 signed data 布局相同（digests、certificates、附加属性）；
+     * v3/v3.1 的 minSdk/maxSdk 在 signed data **之后**，不要在这里偏移。
+     */
+    private static List<byte[]> v2Certs(byte[] value) throws IOException {
         List<byte[]> out = new ArrayList<byte[]>();
         byte[] signers = lp(value, new int[]{0});
         int p = 0;
@@ -1195,9 +1274,10 @@ public final class SplitCore {
             int[] r = {p};
             byte[] signer = lp(signers, r);
             p = r[0];
-            int[] q = {0};
-            byte[] signed = lp(signer, q);
-            int[] d = {v3 ? 8 : 0};
+            int[] sp = {0};
+            byte[] signed = lp(signer, sp);
+            // 偏移必须相对 signed 自己算，不能复用读 signer 时的游标
+            int[] d = {0};
             lp(signed, d);                        // digests
             byte[] certSeq = lp(signed, d);       // certificates
             int c = 0;
@@ -1211,7 +1291,7 @@ public final class SplitCore {
     }
 
     /** 净化 ZIP 条目里的相对路径；返回 null 表示可疑、必须跳过（防 Zip Slip）。 */
-    private static String safeRel(String rel) {
+    static String safeRel(String rel) {
         if (rel == null || rel.isEmpty()) return null;
         String r = rel.replace('\\', '/');
         if (r.startsWith("/")) return null;                                  // 绝对路径 / UNC

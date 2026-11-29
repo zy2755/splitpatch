@@ -38,8 +38,8 @@ APKSIGNER_JAR = BUILD_TOOLS / "lib" / "apksigner.jar"
 
 MIN_SDK = 26       # Android 8.0
 TARGET_SDK = 34    # 本地分发，避开 Android 15 强制 edge-to-edge 导致的标题遮挡
-VERSION_CODE = "6"   # 必须单调递增，否则手机上覆盖安装会失败
-VERSION_NAME = "1.3.1"
+VERSION_CODE = "7"   # 必须单调递增，否则手机上覆盖安装会失败
+VERSION_NAME = "1.3.2"
 STORE_PASS = "splitpatch-local"
 KEY_PASS = "splitpatch-local"
 

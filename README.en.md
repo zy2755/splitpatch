@@ -146,8 +146,9 @@ as a whole.
 Patchers record `originalSignature` in `config.json` — the DER encoding (hex) of
 the vendor's signing certificate. On every split the tool:
 
-1. extracts signing certificates from the restored APK, supporting both v1
-   (`META-INF/*.RSA|DSA|EC`, PKCS#7) and v2/v3 (APK Signing Block);
+1. extracts signing certificates from the restored APK, supporting v1
+   (`META-INF/*.RSA|DSA|EC`, PKCS#7), v2, v3 and v3.1 (key rotation, common on
+   store-distributed apps);
 2. compares their SHA-256 fingerprints against the certificate recorded in
    `config.json`;
 3. reports one of three verdicts:
@@ -330,14 +331,16 @@ dependencies:
 python -m unittest discover -s tests -v
 ```
 
-47 tests across six areas: ZIP entry-name sanitisation (`../`, absolute paths,
+65 tests across seven areas: ZIP entry-name sanitisation (`../`, absolute paths,
 drive letters, UNC prefixes, control characters) with end-to-end checks that a
 malicious archive cannot write outside the output directory; signature parsing
-and the match / mismatch / unknown verdicts; manifest slimming (long certificate
-strings folded, `--full-manifest` keeping the raw value, escape sequences left
-intact); the free-space estimate and the "abort without leaving any file behind"
-guarantee; cancellation leaving no half-written file and no manifest; plus a
-smoke test that a normal package is still restored byte-for-byte.
+(v2 / v3 / v3.1 key rotation included) and the match / mismatch / unknown
+verdicts; manifest slimming (long certificate strings folded, `--full-manifest`
+keeping the raw value, escape sequences left intact); sanitising malformed entry
+names so one bad file cannot abort the whole split; the free-space estimate and
+the "abort without leaving any file behind" guarantee; cancellation leaving no
+half-written file and no manifest; plus a smoke test that a normal package is
+still restored byte-for-byte.
 
 ---
 
@@ -347,8 +350,8 @@ smoke test that a normal package is still restored byte-for-byte.
 
 | Job | What it does |
 |---|---|
-| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 47 unit tests → CLI end-to-end smoke |
-| `Java core compile` | Compiles `SplitCore.java` with JDK 17 at `--release 8` to catch Java-side regressions |
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 65 unit tests → CLI end-to-end smoke |
+| `Java core compile + self-check` | Compiles `SplitCore.java` with JDK 17 at `--release 8`, then runs `scripts/java_smoke` (JSON escaping / manifest slimming / file-name and path sanitising) |
 
 `scripts/smoke_cli.py` follows the path a user actually takes (argparse → split →
 manifest → exit code) and asserts the restored original is **byte-for-byte**
@@ -380,7 +383,7 @@ python scripts/smoke_cli.py
 
 ## Version
 
-`v1.3.1` · Manifests no longer embed the raw certificate (long strings folded; `--full-manifest` for the original); Android clears its cache after each split · Windows GUI + native Android app · engine v1.3.1
+`v1.3.2` · Signature check reads v3.1 (key rotation) and finally parses v2/v3 certificates; complete JSON escaping; malformed entry names no longer abort a split · Windows GUI + native Android app · engine v1.3.2
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

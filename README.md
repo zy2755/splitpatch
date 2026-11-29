@@ -121,8 +121,8 @@ CPython 3.13+ 的 `zipfile` 会检测这种重叠并抛
 修补器会在 `config.json` 里记录 `originalSignature` —— 原厂签名证书的 DER（hex 编码）。
 每次拆分会：
 
-1. 从还原出的 APK 里提取签名证书：v1（`META-INF/*.RSA|DSA|EC`，PKCS#7）与
-   v2/v3（APK Signing Block）都支持；
+1. 从还原出的 APK 里提取签名证书：v1（`META-INF/*.RSA|DSA|EC`，PKCS#7）、
+   v2 / v3，以及 v3.1（密钥轮换，商店分发的 App 大量在用）都支持；
 2. 与 `config.json` 记录的证书做**指纹比对**（SHA-256，字节级）；
 3. 给出三种结论之一：
 
@@ -272,9 +272,10 @@ python Android/build_apk.py
 python -m unittest discover -s tests -v
 ```
 
-共 47 项，覆盖六块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
-「恶意包不能把文件写到输出目录之外」；签名证书解析与 match / mismatch / unknown 三种结论；
-清单瘦身（长证书串折叠、`--full-manifest` 保留原文、转义字符不被破坏）；
+共 65 项，覆盖七块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
+「恶意包不能把文件写到输出目录之外」；签名证书解析与 match / mismatch / unknown 三种结论，
+含 v2 / v3 / v3.1（密钥轮换）签名块；清单瘦身（长证书串折叠、`--full-manifest` 保留原文、
+转义字符不被破坏）；畸形条目名的净化与「单个文件失败不拖垮整次拆分」；
 磁盘空间估算与「空间不足时不留下任何文件」；取消后「不留半截文件、不生成清单」；
 以及一条正常包的字节级还原冒烟测试。
 
@@ -286,8 +287,8 @@ python -m unittest discover -s tests -v
 
 | 任务 | 内容 |
 |---|---|
-| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 47 项单元测试 → CLI 端到端冒烟 |
-| `Java 核心编译` | 用 JDK 17 以 `--release 8` 编译 `SplitCore.java`，拦住 Java 侧退化 |
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 65 项单元测试 → CLI 端到端冒烟 |
+| `Java 核心编译 + 自检` | 用 JDK 17 以 `--release 8` 编译 `SplitCore.java`，再跑 `scripts/java_smoke`（JSON 转义 / 清单瘦身 / 文件名与路径净化） |
 
 `scripts/smoke_cli.py` 走的是用户真正的调用路径（argparse → 拆分 → 清单 → 退出码），
 会核对还原出的原版与内嵌字节**逐字节一致**。本地也可以直接跑：
@@ -312,7 +313,7 @@ python scripts/smoke_cli.py
 
 ## 版本
 
-`v1.3.1` · 清单不再夹带原始证书（长串折叠，可 `--full-manifest` 取原文）；Android 缓存拆完即清 · Windows GUI + 原生 Android App · 引擎 v1.3.1
+`v1.3.2` · 签名核对补上 v3.1（密钥轮换），并修好 v2/v3 证书解析；清单 JSON 转义补全；畸形文件名不再拖垮整次拆分 · Windows GUI + 原生 Android App · 引擎 v1.3.2
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

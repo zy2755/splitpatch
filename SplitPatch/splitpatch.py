@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.3.1"
+__version__ = "1.3.2"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -515,6 +515,8 @@ def _apk_stats(path: Path) -> dict:
 _SIG_SUFFIXES = (".RSA", ".DSA", ".EC")
 _V2_BLOCK_ID = 0x7109871A
 _V3_BLOCK_ID = 0xF05368C0
+# v3.1 是「密钥轮换」方案，商店分发的 App 大量在用；signed data 布局与 v3 相同。
+_V31_BLOCK_ID = 0x1B93AD61
 _OID_NAMES = {
     "2.5.4.3": "CN", "2.5.4.6": "C", "2.5.4.7": "L",
     "2.5.4.8": "ST", "2.5.4.10": "O", "2.5.4.11": "OU",
@@ -677,18 +679,21 @@ def _lp(data: bytes, pos: int) -> tuple:
     return data[pos + 4:pos + 4 + n], pos + 4 + n
 
 
-def _certs_from_v2_block(value: bytes, v3: bool = False) -> list:
-    """解析 v2/v3 签名块的 signers → signed data → certificates。"""
+def _certs_from_v2_block(value: bytes) -> list:
+    """解析 v2 / v3 / v3.1 签名块的 signers → signed data → certificates。
+
+    三种方案的 signed data 布局一致（digests、certificates、附加属性），
+    v3/v3.1 的 minSdk/maxSdk 在 signed data **之后**，不影响这里的读取。
+    """
     out: list = []
     signers, _ = _lp(value, 0)
     pos = 0
     while pos < len(signers):
         signer, pos = _lp(signers, pos)
-        signed, p = _lp(signer, 0)
-        if v3:
-            p += 8                                   # minSdk / maxSdk
-        _, p = _lp(signed, p)                        # digests
-        certs, _ = _lp(signed, p)                    # certificates
+        signed, _ = _lp(signer, 0)
+        # 注意：偏移必须相对 signed 自己算，不能复用读 signer 时的游标
+        _, inner = _lp(signed, 0)                    # digests
+        certs, _ = _lp(signed, inner)                # certificates
         q = 0
         while q < len(certs):
             cert, q = _lp(certs, q)
@@ -733,11 +738,11 @@ def inspect_signature(apk_path: str | Path, config_hex: str | None) -> dict:
         size = Path(apk_path).stat().st_size
         with open(apk_path, "rb") as fp:
             pairs = _read_signing_block(fp, size)
-        for pid, label, v3 in ((_V2_BLOCK_ID, "v2", False), (_V3_BLOCK_ID, "v3", True)):
+        for pid, label in ((_V2_BLOCK_ID, "v2"), (_V3_BLOCK_ID, "v3"), (_V31_BLOCK_ID, "v3.1")):
             if pid in pairs:
                 res["schemes"].append(label)
                 try:
-                    certs.extend(_certs_from_v2_block(pairs[pid], v3))
+                    certs.extend(_certs_from_v2_block(pairs[pid]))
                 except SplitError:
                     pass
     except OSError:
@@ -780,10 +785,34 @@ def _cert_label(c: dict | None) -> str:
     return f"{who}{tail} · {c.get('sha256', '')[:16]}…"
 
 
+_WIN_RESERVED = ({"CON", "PRN", "AUX", "NUL"}
+                 | {f"COM{i}" for i in range(1, 10)}
+                 | {f"LPT{i}" for i in range(1, 10)})
+_BAD_NAME_CHARS = '<>:"/\\|?*'
+
+
+def _clean_name(name: str) -> str:
+    """把条目名压成一个各平台都能创建的文件名（只保留最后一段）。
+
+    ZIP 条目名可以是任意字节，但 Windows 不允许 <>:"/\\|?* 与控制字符，
+    也不允许结尾的空格/点、以及 CON/NUL 这类设备名。不净化的话，
+    一个畸形条目就能让整次拆分在写文件时失败。
+    """
+    base = Path(name.replace("\\", "/")).name or "unnamed"
+    out = "".join(
+        "_" if (c in _BAD_NAME_CHARS or ord(c) < 32 or ord(c) == 127) else c
+        for c in base
+    ).strip().rstrip(".")
+    if not out:
+        return "unnamed"
+    if out.split(".")[0].upper() in _WIN_RESERVED:
+        out = "_" + out
+    return out
+
+
 def _safe_stem(name: str) -> str:
-    stem = Path(name).stem
-    # 去掉 Windows 文件名不友好的字符
-    return re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or "output"
+    """取文件名主干（不含扩展名），用于拼「<名字>_原版.apk」。"""
+    return Path(_clean_name(name)).stem or "output"
 
 
 def _safe_rel(rel: str) -> str | None:
@@ -1010,32 +1039,40 @@ def split(
         name = f"{_safe_stem(pkg.display_name)}_原版.apk"
         dest = out / "原版软件" / name
         tick(f"还原原版软件 → 原版软件/{name}", 0.05)
-        verify = take(info, dest, progress)
-        stats = _apk_stats(dest)
-        if not verify["crc_ok"]:
-            warnings.append("原版 APK 的 CRC 与中央目录不一致，文件可能已损坏，请勿直接安装。")
-        if not stats.get("apk_valid"):
-            warnings.append(f"还原出的原版 APK 无法作为 ZIP 打开：{stats.get('error')}")
-        items.append(OutputItem(
-            role="original", name=name, path=str(dest),
-            source_entry=det.origin_entry, size=verify["size"],
-            sha256=verify["sha256"], crc_ok=verify["crc_ok"],
-            apk_valid=stats.get("apk_valid"), entries=stats.get("entries"),
-            dex_count=stats.get("dex_count"),
-            note="修补器内嵌的原始 APK 字节；原厂签名是否保留见「签名核对」结果",
-        ))
-        # 签名核对：还原包内签名 vs config.json 记录的原厂证书
-        cfg_sig = det.config.get("originalSignature") if det.config else None
-        signature = inspect_signature(dest, cfg_sig)
-        if signature["match"] == "mismatch":
-            warnings.append("签名核对不一致：" + signature["reason"] + "，请勿直接安装还原包。")
-        verdict = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(
-            signature["match"], "无法自动核对")
-        scheme = "/".join(signature["schemes"]) or "无签名"
-        tick(f"签名核对：{verdict}（还原包签名方案：{scheme}）", 0.58)
-        tick("  " + signature["reason"], 0.59)
-        tick(f"原版校验完成：CRC {'一致 ✓' if verify['crc_ok'] else '不一致 ✗'}，"
-             f"{stats.get('entries', '?')} 个条目", 0.55)
+        verify = None
+        try:
+            verify = take(info, dest, progress)
+        except SplitCancelled:
+            raise
+        except Exception as exc:
+            # 原版写不出来（路径异常、磁盘满）也别把整次拆分废掉：模块照样导出
+            warnings.append(f"原版软件导出失败：{exc}；模块仍会继续导出")
+        if verify is not None:
+            stats = _apk_stats(dest)
+            if not verify["crc_ok"]:
+                warnings.append("原版 APK 的 CRC 与中央目录不一致，文件可能已损坏，请勿直接安装。")
+            if not stats.get("apk_valid"):
+                warnings.append(f"还原出的原版 APK 无法作为 ZIP 打开：{stats.get('error')}")
+            items.append(OutputItem(
+                role="original", name=name, path=str(dest),
+                source_entry=det.origin_entry, size=verify["size"],
+                sha256=verify["sha256"], crc_ok=verify["crc_ok"],
+                apk_valid=stats.get("apk_valid"), entries=stats.get("entries"),
+                dex_count=stats.get("dex_count"),
+                note="修补器内嵌的原始 APK 字节；原厂签名是否保留见「签名核对」结果",
+            ))
+            # 签名核对：还原包内签名 vs config.json 记录的原厂证书
+            cfg_sig = det.config.get("originalSignature") if det.config else None
+            signature = inspect_signature(dest, cfg_sig)
+            if signature["match"] == "mismatch":
+                warnings.append("签名核对不一致：" + signature["reason"] + "，请勿直接安装还原包。")
+            verdict = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(
+                signature["match"], "无法自动核对")
+            scheme = "/".join(signature["schemes"]) or "无签名"
+            tick(f"签名核对：{verdict}（还原包签名方案：{scheme}）", 0.58)
+            tick("  " + signature["reason"], 0.59)
+            tick(f"原版校验完成：CRC {'一致 ✓' if verify['crc_ok'] else '不一致 ✗'}，"
+                 f"{stats.get('entries', '?')} 个条目", 0.55)
     else:
         warnings.append("该包未内嵌 origin.apk，无法还原原版软件；请从官方渠道获取原始安装包。")
 
@@ -1044,11 +1081,20 @@ def split(
     for idx, entry in enumerate(det.module_entries):
         stopped()
         info = pkg.zf.getinfo(entry)
-        name = Path(entry).name
+        raw_name = Path(entry).name
+        name = _clean_name(raw_name)
+        if name != raw_name:
+            warnings.append(f"模块名含非法字符，已改写：{raw_name} → {name}")
         dest = out / "内置模块" / name
         tick(f"提取内置模块 {idx + 1}/{total_mods}：{name}", 0.6 + 0.2 * idx / max(1, total_mods))
-        verify = take(info, dest, progress)
-        stats = _apk_stats(dest)
+        try:
+            verify = take(info, dest, progress)
+            stats = _apk_stats(dest)
+        except SplitCancelled:
+            raise                      # 取消要穿出去，不能记成"这个模块坏了"
+        except Exception as exc:
+            warnings.append(f"模块 {name} 导出失败：{exc}；其余模块继续")
+            continue
         if not verify["crc_ok"]:
             warnings.append(f"模块 {name} 的 CRC 校验不通过。")
         items.append(OutputItem(
