@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -463,6 +463,278 @@ def _apk_stats(path: Path) -> dict:
         return {"apk_valid": False, "error": str(exc)}
 
 
+# ---------------------------------------------------------------------------
+# 签名核对：X.509 / PKCS#7 / APK Signing Block
+# ---------------------------------------------------------------------------
+
+_SIG_SUFFIXES = (".RSA", ".DSA", ".EC")
+_V2_BLOCK_ID = 0x7109871A
+_V3_BLOCK_ID = 0xF05368C0
+_OID_NAMES = {
+    "2.5.4.3": "CN", "2.5.4.6": "C", "2.5.4.7": "L",
+    "2.5.4.8": "ST", "2.5.4.10": "O", "2.5.4.11": "OU",
+}
+
+
+def _der_tlv(data: bytes, pos: int) -> tuple[int, int, int, int]:
+    """读一个 DER TLV，返回 (tag, 值起始, 值长度, 下一个 TLV 的位置)。"""
+    if pos + 2 > len(data):
+        raise SplitError("DER 数据截断")
+    tag = data[pos]
+    pos += 1
+    first = data[pos]
+    pos += 1
+    if first & 0x80:
+        n = first & 0x7F
+        if n == 0 or n > 4 or pos + n > len(data):
+            raise SplitError("DER 长度编码不支持")
+        length = int.from_bytes(data[pos:pos + n], "big")
+        pos += n
+    else:
+        length = first
+    if pos + length > len(data):
+        raise SplitError("DER 长度超出数据范围")
+    return tag, pos, length, pos + length
+
+
+def _oid_text(raw: bytes) -> str:
+    if not raw:
+        return ""
+    first = raw[0]
+    parts = [str(first // 40), str(first % 40)]
+    val = 0
+    for b in raw[1:]:
+        val = (val << 7) | (b & 0x7F)
+        if not b & 0x80:
+            parts.append(str(val))
+            val = 0
+    return ".".join(parts)
+
+
+def _parse_name(der: bytes, start: int, end: int) -> dict:
+    """解析 X.509 Name（SEQUENCE OF SET OF {OID, 值}），只留常见的几个字段。"""
+    out: dict = {}
+    pos = start
+    while pos < end:
+        _, vs, vl, nxt = _der_tlv(der, pos)          # SET
+        p = vs
+        while p < vs + vl:
+            _, svs, _, snxt = _der_tlv(der, p)       # SEQUENCE
+            _, ovs, ovl, onxt = _der_tlv(der, svs)   # OID
+            oid = _oid_text(der[ovs:ovs + ovl])
+            _, vvs, vvl, _ = _der_tlv(der, onxt)     # 值
+            out.setdefault(_OID_NAMES.get(oid, oid),
+                           der[vvs:vvs + vvl].decode("utf-8", "replace"))
+            p = snxt
+        pos = nxt
+    return out
+
+
+def _der_time(raw: bytes) -> str:
+    s = raw.decode("ascii", "replace")
+    try:
+        if len(s) == 13 and s.endswith("Z"):      # UTCTime YYMMDDHHMMSSZ
+            yy = int(s[:2])
+            year = 2000 + yy if yy < 50 else 1900 + yy
+            return f"{year}-{s[2:4]}-{s[4:6]} {s[6:8]}:{s[8:10]}:{s[10:12]}"
+        if len(s) == 15 and s.endswith("Z"):      # GeneralizedTime
+            return f"{s[0:4]}-{s[4:6]}-{s[6:8]} {s[8:10]}:{s[10:12]}:{s[12:14]}"
+    except ValueError:
+        pass
+    return s
+
+
+def parse_certificate(der: bytes) -> dict:
+    """从证书 DER 里取出核对用字段。只做身份识别，不做签名验签。"""
+    _, vs, _, _ = _der_tlv(der, 0)                   # Certificate
+    _, tvs, tvl, _ = _der_tlv(der, vs)               # tbsCertificate
+    pos = tvs
+    if der[pos] == 0xA0:                             # [0] version
+        _, _, _, pos = _der_tlv(der, pos)
+    _, svs, svl, pos = _der_tlv(der, pos)            # serialNumber
+    serial = der[svs:svs + svl].hex()
+    _, _, _, pos = _der_tlv(der, pos)                # signature AlgorithmIdentifier
+    _, ivs, ivl, pos = _der_tlv(der, pos)            # issuer
+    issuer = _parse_name(der, ivs, ivs + ivl)
+    _, vvs, _, pos = _der_tlv(der, pos)              # validity
+    _, nbs, nbl, p2 = _der_tlv(der, vvs)
+    _, nas, nal, _ = _der_tlv(der, p2)
+    _, sus, sul, _ = _der_tlv(der, pos)              # subject
+    subject = _parse_name(der, sus, sus + sul)
+    return {
+        "sha256": hashlib.sha256(der).hexdigest(),
+        "subject": subject,
+        "issuer": issuer,
+        "serial": serial,
+        "not_before": _der_time(der[nbs:nbs + nbl]),
+        "not_after": _der_time(der[nas:nas + nal]),
+        "der_bytes": len(der),
+    }
+
+
+def _certs_from_pkcs7(data: bytes) -> list:
+    """从 v1 签名块（META-INF/*.RSA|DSA|EC，PKCS#7 SignedData）里取证书 DER。"""
+    out: list = []
+    try:
+        _, vs, _, _ = _der_tlv(data, 0)              # ContentInfo
+        _, _, _, pos = _der_tlv(data, vs)            # contentType
+        _, cvs, _, _ = _der_tlv(data, pos)           # [0] EXPLICIT
+        _, svs, svl, _ = _der_tlv(data, cvs)         # SignedData
+        p, send = svs, svs + svl
+        while p < send:
+            tag, s, l, nxt = _der_tlv(data, p)
+            if tag == 0xA0:                          # certificates [0] IMPLICIT
+                q = s
+                while q < s + l:
+                    t2, _, _, n2 = _der_tlv(data, q)
+                    if t2 == 0x30:                   # Certificate
+                        out.append(data[q:n2])
+                    q = n2
+                break
+            p = nxt
+    except SplitError:
+        return out
+    return out
+
+
+def _read_signing_block(fp, file_size: int) -> dict:
+    """读 APK Signing Block（位于中央目录与 EOCD 之间），返回 {pair_id: value}。"""
+    span = min(file_size, 1 << 20)
+    fp.seek(file_size - span)
+    tail = fp.read()
+    idx = tail.rfind(b"APK Sig Block 42")
+    if idx < 8:
+        return {}
+    size2 = struct.unpack("<Q", tail[idx - 8:idx])[0]
+    start = idx + 16 - size2 - 8
+    if start < 0 or start >= len(tail):
+        return {}
+    block = tail[start:idx + 16]
+    pairs: dict = {}
+    pos, limit = 8, len(block) - 24
+    while pos + 12 <= limit:
+        ln = struct.unpack("<Q", block[pos:pos + 8])[0]
+        if ln < 4 or pos + 8 + ln > len(block):
+            break
+        pid = struct.unpack("<I", block[pos + 8:pos + 12])[0]
+        pairs[pid] = block[pos + 12:pos + 8 + ln]
+        pos += 8 + ln
+    return pairs
+
+
+def _lp(data: bytes, pos: int) -> tuple:
+    """读一个 uint32 小端长度前缀的块。"""
+    if pos + 4 > len(data):
+        raise SplitError("长度前缀截断")
+    n = struct.unpack("<I", data[pos:pos + 4])[0]
+    if pos + 4 + n > len(data):
+        raise SplitError("长度前缀超出范围")
+    return data[pos + 4:pos + 4 + n], pos + 4 + n
+
+
+def _certs_from_v2_block(value: bytes, v3: bool = False) -> list:
+    """解析 v2/v3 签名块的 signers → signed data → certificates。"""
+    out: list = []
+    signers, _ = _lp(value, 0)
+    pos = 0
+    while pos < len(signers):
+        signer, pos = _lp(signers, pos)
+        signed, p = _lp(signer, 0)
+        if v3:
+            p += 8                                   # minSdk / maxSdk
+        _, p = _lp(signed, p)                        # digests
+        certs, _ = _lp(signed, p)                    # certificates
+        q = 0
+        while q < len(certs):
+            cert, q = _lp(certs, q)
+            out.append(cert)
+    return out
+
+
+def inspect_signature(apk_path: str | Path, config_hex: str | None) -> dict:
+    """核对还原出的 APK 与原包 config 里记录的原厂证书。
+
+    match: match（一致）/ mismatch（不一致）/ unknown（无法核对）
+    注意：很多修补器（如 LSPatch）保存原版时会把签名剥掉，此时只能给出
+    config 记录的原厂证书指纹，供与官方渠道的安装包人工比对。
+    """
+    res = {
+        "match": "unknown",
+        "reason": "",
+        "schemes": [],
+        "restored_certs": [],
+        "expected_cert": None,
+    }
+    expected_der = None
+    if config_hex:
+        try:
+            expected_der = bytes.fromhex(config_hex)
+            res["expected_cert"] = parse_certificate(expected_der)
+        except (ValueError, SplitError):
+            res["expected_cert"] = None
+
+    certs: list = []
+    try:
+        with zipfile.ZipFile(apk_path) as zf:
+            for n in zf.namelist():
+                if n.startswith("META-INF/") and n.upper().endswith(_SIG_SUFFIXES):
+                    if "v1" not in res["schemes"]:
+                        res["schemes"].append("v1")
+                    certs.extend(_certs_from_pkcs7(zf.read(n)))
+    except (zipfile.BadZipFile, OSError):
+        pass
+
+    try:
+        size = Path(apk_path).stat().st_size
+        with open(apk_path, "rb") as fp:
+            pairs = _read_signing_block(fp, size)
+        for pid, label, v3 in ((_V2_BLOCK_ID, "v2", False), (_V3_BLOCK_ID, "v3", True)):
+            if pid in pairs:
+                res["schemes"].append(label)
+                try:
+                    certs.extend(_certs_from_v2_block(pairs[pid], v3))
+                except SplitError:
+                    pass
+    except OSError:
+        pass
+
+    seen: set = set()
+    for der in certs:
+        fp_ = hashlib.sha256(der).hexdigest()
+        if fp_ in seen:
+            continue
+        seen.add(fp_)
+        try:
+            res["restored_certs"].append(parse_certificate(der))
+        except SplitError:
+            res["restored_certs"].append({"sha256": fp_, "der_bytes": len(der)})
+
+    if expected_der is None:
+        res["reason"] = "config.json 未记录原厂证书（originalSignature），无法核对"
+    elif not res["restored_certs"]:
+        res["reason"] = ("还原包内没有签名——修补器保存原版时已剥离 META-INF 与签名块，"
+                         "无法自动核对；上方是 config 记录的原厂证书指纹，可与官方包比对")
+    elif any(c.get("sha256") == res["expected_cert"]["sha256"]
+             for c in res["restored_certs"]):
+        res["match"] = "match"
+        res["reason"] = "还原包签名证书与 config 记录的原厂证书一致"
+    else:
+        res["match"] = "mismatch"
+        res["reason"] = "还原包签名证书与 config 记录的原厂证书不一致"
+    return res
+
+
+def _cert_label(c: dict | None) -> str:
+    """把证书信息压成一行，便于日志/报告展示。"""
+    if not c:
+        return "（无）"
+    s = c.get("subject") or {}
+    who = s.get("CN") or s.get("O") or "未命名"
+    org = s.get("O")
+    tail = f" · {org}" if org and org != who else ""
+    return f"{who}{tail} · {c.get('sha256', '')[:16]}…"
+
+
 def _safe_stem(name: str) -> str:
     stem = Path(name).stem
     # 去掉 Windows 文件名不友好的字符
@@ -524,6 +796,7 @@ def split(
     out.mkdir(parents=True, exist_ok=True)
     items: list[OutputItem] = []
     warnings: list[str] = []
+    signature: dict | None = None
 
     def tick(text: str, pct: float) -> None:
         log(text)
@@ -548,8 +821,18 @@ def split(
             sha256=verify["sha256"], crc_ok=verify["crc_ok"],
             apk_valid=stats.get("apk_valid"), entries=stats.get("entries"),
             dex_count=stats.get("dex_count"),
-            note="修补器内嵌的原始字节，含原厂签名，可直接安装（若已装修补版需先卸载）",
+            note="修补器内嵌的原始 APK 字节；原厂签名是否保留见「签名核对」结果",
         ))
+        # 签名核对：还原包内签名 vs config.json 记录的原厂证书
+        cfg_sig = det.config.get("originalSignature") if det.config else None
+        signature = inspect_signature(dest, cfg_sig)
+        if signature["match"] == "mismatch":
+            warnings.append("签名核对不一致：" + signature["reason"] + "，请勿直接安装还原包。")
+        verdict = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(
+            signature["match"], "无法自动核对")
+        scheme = "/".join(signature["schemes"]) or "无签名"
+        tick(f"签名核对：{verdict}（还原包签名方案：{scheme}）", 0.58)
+        tick("  " + signature["reason"], 0.59)
         tick(f"原版校验完成：CRC {'一致 ✓' if verify['crc_ok'] else '不一致 ✗'}，"
              f"{stats.get('entries', '?')} 个条目", 0.55)
     else:
@@ -639,6 +922,7 @@ def split(
         },
         "detection": det.summary(),
         "outputs": [asdict(i) for i in items],
+        "signature": signature,
         "injected_entries": det.injected_entries,
         "warnings": warnings,
         "output_dir": str(out),
@@ -743,6 +1027,32 @@ def build_report(r: dict) -> str:
         a(f"<tr><td>{_esc(i['name'])}</td><td><code>{_esc(i['sha256'])}</code></td></tr>")
     a(f"<tr><td>输入文件</td><td><code>{_esc(r['input']['sha256'])}</code></td></tr></table>")
 
+    sig = r.get("signature")
+    if sig:
+        v_cls = {"match": "ok", "mismatch": "bad"}.get(sig["match"], "warn")
+        v_txt = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(sig["match"], "无法自动核对")
+        exp = sig.get("expected_cert")
+        a("<h2>签名核对</h2><div class='grid'>")
+        a(f"<div class='card'><div class='k'>核对结论</div><div class='v {v_cls}'>{v_txt}</div></div>")
+        a(f"<div class='card'><div class='k'>还原包签名方案</div>"
+          f"<div class='v'>{_esc('/'.join(sig['schemes']) or '无签名')}</div></div>")
+        cn = (exp.get("subject") or {}).get("CN") if exp else None
+        a(f"<div class='card'><div class='k'>原厂证书（config 记录）</div>"
+          f"<div class='v'>{_esc(cn or '未记录')}</div></div>")
+        a("</div>")
+        a(f"<div class='note'>{_esc(sig['reason'])}</div>")
+        if exp:
+            a("<table><tr><th>项</th><th>值</th></tr>")
+            for k, v in [
+                ("Subject", json.dumps(exp.get("subject", {}), ensure_ascii=False)),
+                ("Issuer", json.dumps(exp.get("issuer", {}), ensure_ascii=False)),
+                ("序列号", str(exp.get("serial", ""))),
+                ("有效期", f"{exp.get('not_before', '?')} → {exp.get('not_after', '?')}"),
+                ("SHA-256", str(exp.get("sha256", ""))),
+            ]:
+                a(f"<tr><td>{_esc(k)}</td><td><code>{_esc(v)}</code></td></tr>")
+            a("</table>")
+
     if d["config"]:
         a("<h2>修补配置（config.json）</h2><table><tr><th>字段</th><th>值</th></tr>")
         for k, v in d["config"].items():
@@ -753,8 +1063,10 @@ def build_report(r: dict) -> str:
     a("<h2>诊断与技术说明</h2>")
     for n in d["notes"]:
         a(f"<div class='note'>{_esc(n)}</div>")
-    a("<div class='note'>原版 APK 是修补器以 STORED 方式整块嵌入的<strong>原始字节</strong>，"
-      "因此包含原厂签名，不需要重签。若设备上已安装签名不同的修补版，需先卸载再安装原版。</div>")
+    a("<div class='note'>原版 APK 是修补器以 STORED 方式整块嵌入的<strong>原始字节</strong>。"
+      "签名是否保留取决于修补器：LSPatch 保存原版时会剥离原签名（见上方「签名核对」，"
+      "此时需自行重新签名，或先与官方渠道的安装包比对证书指纹）；若还原包仍带原厂签名则无需重签。"
+      "设备上已安装签名不同的修补版时，需先卸载再安装原版。</div>")
     a("<div class='note'>关于 NestedZip：修补包把原包内部条目也登记到自己的中央目录，"
       "造成 ZIP 条目数据区重叠；Python 3.13+ 的 zipfile 会误判为 zip bomb 并拒绝读取。"
       "本工具按 local file header 自行定位数据区，并用中央目录 CRC32 逐块校验，"
@@ -835,6 +1147,11 @@ def main(argv: list[str] | None = None) -> int:
             for i in result["outputs"]:
                 if i["role"] in ("original", "module"):
                     log(f"  [{i['role']}] {i['name']}  {_mb(i['size'])}  CRC {'✓' if i['crc_ok'] else '✗'}")
+            sig = result.get("signature")
+            if sig:
+                verdict = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(sig["match"], "无法自动核对")
+                log(f"  签名核对：{verdict}（还原包签名方案：{'/'.join(sig['schemes']) or '无'}）")
+                log(f"    {sig['reason']}")
             if result.get("report_path"):
                 log(f"  报告：{result['report_path']}")
         return 0

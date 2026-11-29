@@ -25,7 +25,7 @@ becomes awkward. SplitPatch puts them back apart:
 ```
 Patched APK / distribution ZIP
         │
-        ├── original/xxx_original.apk   ← raw bytes stored by the patcher, with the vendor signature
+        ├── original/xxx_original.apk   ← raw bytes stored by the patcher (signature status: see "Signature verification")
         ├── modules/xxx.apk             ← complete, standalone module package
         ├── manifest.json               ← inventory: source, size, SHA-256, CRC result
         └── report.html                 ← visual report (Windows build only)
@@ -33,8 +33,11 @@ Patched APK / distribution ZIP
 
 **The key point is byte-for-byte restoration.** The patcher stored the entire
 pre-patch APK as `origin.apk`, so what comes out is *not* a reconstructed
-approximation — it is identical to the official original, down to every byte,
-and still carries its original signature.
+approximation — it is identical to the official original, down to every byte.
+Whether the signature survives depends on the patcher: LSPatch strips it when
+saving the original, in which case the tool prints the vendor certificate
+fingerprint for you to compare against an official package (see
+"Signature verification" below).
 
 ---
 
@@ -134,6 +137,31 @@ as a whole.
 
 ---
 
+## Signature verification
+
+Patchers record `originalSignature` in `config.json` — the DER encoding (hex) of
+the vendor's signing certificate. On every split the tool:
+
+1. extracts signing certificates from the restored APK, supporting both v1
+   (`META-INF/*.RSA|DSA|EC`, PKCS#7) and v2/v3 (APK Signing Block);
+2. compares their SHA-256 fingerprints against the certificate recorded in
+   `config.json`;
+3. reports one of three verdicts:
+
+| Verdict | Meaning |
+|---|---|
+| `match` | The restored package's certificate matches the recorded one — provenance confirmed |
+| `mismatch` | Certificates differ; the restored package may have been modified — **do not install** |
+| `unknown` | The restored package carries no signature (most patchers strip it), so automatic comparison is impossible; the vendor certificate's CN, serial, validity and SHA-256 fingerprint are still printed for manual comparison |
+
+The verdict is written to the `signature` field of `manifest.json`, and appears
+as its own section in the desktop HTML report.
+
+Note that this is **identity comparison only** — it checks whether the
+certificate is the same one, not whether the package contents are intact.
+
+---
+
 ## Project layout
 
 ```
@@ -201,9 +229,14 @@ normal package is still restored byte-for-byte.
 
 ## Caveats
 
-- The restored original APK keeps its **vendor signature** and needs no
-  re-signing. If a patched build with a different signature is already
-  installed, uninstall it before installing the original.
+- **The signature status depends on the patcher.** LSPatch strips the v1
+  signature and the signing block when storing the original, so such a restored
+  APK must be re-signed before installing; patchers that preserve the vendor
+  signature need no re-signing. Every split prints a "signature verification"
+  result including the vendor certificate fingerprint from `config.json`, which
+  you can compare against an official package.
+- If a patched build with a different signature is already installed, uninstall
+  it before installing the original.
 - For 200 MB+ packages on a phone, allow roughly **3× the file size** in free
   space and keep the app in the foreground while it works.
 - This tool only performs static extraction and restoration. It **does not
@@ -214,7 +247,7 @@ normal package is still restored byte-for-byte.
 
 ## Version
 
-`v1.1.1` · Fix a Zip Slip path-traversal issue (entry names could write files outside the output directory) · Windows GUI + native Android app · engine v1.1.1
+`v1.2.0` · Signature verification (restored APK vs `config.originalSignature`, three-state verdict) · Windows GUI + native Android app · engine v1.2.0
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

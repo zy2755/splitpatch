@@ -1,6 +1,7 @@
 package top.nkbe.splitpatch;
 
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -10,17 +11,26 @@ import java.io.RandomAccessFile;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import java.util.zip.Inflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * SplitPatch 拆分核心 —— 纯 Java，不依赖任何 Android API，也不依赖第三方库。
@@ -90,6 +100,7 @@ public final class SplitCore {
         public List<String> warnings = new ArrayList<String>();
         public List<String> notes = new ArrayList<String>();
         public String manifestPath;
+        public SigInfo signature = null;
     }
 
     // ---------------------------------------------------------------------
@@ -597,11 +608,23 @@ public final class SplitCore {
                 Verify v = z.extractToFile(oe, dest, cb,
                         "正在还原原版 " + (oe.usize / 1048576) + " MB", 5, 70);
                 OutFile f = makeOut("original", name, dest, oe.name, v,
-                        "修补器内嵌的原始字节，含原厂签名，可直接安装");
+                        "修补器内嵌的原始 APK 字节；签名状态见「签名核对」");
                 fillApkStats(dest, f);
                 res.files.add(f);
                 if (!v.crcOk) res.warnings.add("原版 APK 的 CRC 与中央目录不一致，请勿直接安装。");
                 if (!f.apkValid) res.warnings.add("还原出的原版 APK 不是有效 ZIP。");
+
+                String cfgSig = jsonStr(d.configJson, "originalSignature");
+                res.signature = inspectSignature(dest, cfgSig);
+                if ("mismatch".equals(res.signature.match)) {
+                    res.warnings.add("签名核对不一致：" + res.signature.reason + "，请勿直接安装还原包。");
+                }
+                String verdict = "match".equals(res.signature.match) ? "一致 ✓"
+                        : "mismatch".equals(res.signature.match) ? "不一致 ✗" : "无法自动核对";
+                String scheme = res.signature.schemes.isEmpty()
+                        ? "无签名" : String.join("/", res.signature.schemes);
+                cb.log("签名核对：" + verdict + "（签名方案：" + scheme + "）");
+                if (res.signature.restoredCount == 0) cb.log("  " + res.signature.reason);
             } else {
                 res.warnings.add("该包未内嵌 origin.apk，无法还原原版软件；请从官方渠道获取原始安装包。");
             }
@@ -721,6 +744,27 @@ public final class SplitCore {
             sb.append("\n");
         }
         sb.append("  ],\n");
+        sb.append("  \"signature\": ");
+        if (r.signature == null) {
+            sb.append("null");
+        } else {
+            SigInfo g = r.signature;
+            sb.append("{ \"match\": ").append(q(g.match))
+              .append(", \"reason\": ").append(q(g.reason))
+              .append(", \"schemes\": [");
+            for (int i = 0; i < g.schemes.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(q(g.schemes.get(i)));
+            }
+            sb.append("], \"expected_cn\": ").append(q(g.expectedCn))
+              .append(", \"expected_sha256\": ").append(q(g.expectedSha256))
+              .append(", \"expected_subject\": ").append(q(g.expectedSubject))
+              .append(", \"expected_validity\": ").append(q(g.expectedValidity))
+              .append(", \"restored_count\": ").append(g.restoredCount)
+              .append(", \"restored_sha256\": ").append(q(g.restoredSha256))
+              .append(" }");
+        }
+        sb.append(",\n");
         sb.append("  \"warnings\": [");
         for (int i = 0; i < r.warnings.size(); i++) {
             if (i > 0) sb.append(", ");
@@ -745,6 +789,254 @@ public final class SplitCore {
         } finally {
             out.close();
         }
+    }
+
+    /** 签名核对结果。 */
+    public static class SigInfo {
+        public String match = "unknown";     // match / mismatch / unknown
+        public String reason = "";
+        public final List<String> schemes = new ArrayList<String>();
+        public String expectedCn = "";
+        public String expectedSha256 = "";
+        public String expectedSubject = "";
+        public String expectedValidity = "";
+        public int restoredCount = 0;
+        public String restoredSha256 = "";
+    }
+
+    /**
+     * 核对还原出的 APK 签名与修补配置里记录的原厂证书（config.originalSignature）。
+     * 只做身份比对（证书字节/指纹），不做签名验签。
+     */
+    private static SigInfo inspectSignature(File apk, String configHex) {
+        SigInfo s = new SigInfo();
+        byte[] expected = null;
+        if (configHex != null && configHex.length() > 0) {
+            try {
+                expected = hexToBytes(configHex);
+                s.expectedSha256 = sha256Hex(expected);
+                X509Certificate c = parseCert(expected);
+                if (c != null) {
+                    s.expectedCn = cnOf(c);
+                    s.expectedSubject = c.getSubjectDN().getName();
+                    s.expectedValidity = c.getNotBefore() + " ~ " + c.getNotAfter();
+                }
+            } catch (Exception ignored) {
+                expected = null;
+            }
+        }
+
+        List<byte[]> certs = new ArrayList<byte[]>();
+        // v1：META-INF/*.RSA|DSA|EC（PKCS#7）
+        try {
+            ZipFile zf = new ZipFile(apk);
+            try {
+                Enumeration<? extends ZipEntry> en = zf.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry e = en.nextElement();
+                    String n = e.getName().toUpperCase();
+                    if (n.startsWith("META-INF/")
+                            && (n.endsWith(".RSA") || n.endsWith(".DSA") || n.endsWith(".EC"))) {
+                        if (!s.schemes.contains("v1")) s.schemes.add("v1");
+                        certs.addAll(pkcs7Certs(readAllBytes(zf.getInputStream(e))));
+                    }
+                }
+            } finally {
+                zf.close();
+            }
+        } catch (Exception ignored) {
+        }
+
+        // v2 / v3：APK Signing Block
+        try {
+            Map<Integer, byte[]> pairs = readSigningBlock(apk);
+            byte[] v2 = pairs.get(0x7109871A);
+            if (v2 != null) {
+                s.schemes.add("v2");
+                certs.addAll(v2Certs(v2, false));
+            }
+            byte[] v3 = pairs.get(0xF05368C0);
+            if (v3 != null) {
+                s.schemes.add("v3");
+                certs.addAll(v2Certs(v3, true));
+            }
+        } catch (Exception ignored) {
+        }
+
+        Set<String> seen = new HashSet<String>();
+        for (byte[] der : certs) {
+            String fp = sha256Hex(der);
+            if (!seen.add(fp)) continue;
+            s.restoredCount++;
+            if (s.restoredSha256.isEmpty()) s.restoredSha256 = fp;
+        }
+
+        if (expected == null) {
+            s.reason = "config.json 未记录原厂证书（originalSignature），无法核对";
+        } else if (s.restoredCount == 0) {
+            s.reason = "还原包内没有签名——修补器保存原版时已剥离 META-INF 与签名块，"
+                    + "无法自动核对；原厂证书指纹见下，可与官方包比对";
+        } else if (seen.contains(s.expectedSha256)) {
+            s.match = "match";
+            s.reason = "还原包签名证书与 config 记录的原厂证书一致";
+        } else {
+            s.match = "mismatch";
+            s.reason = "还原包签名证书与 config 记录的原厂证书不一致";
+        }
+        return s;
+    }
+
+    private static X509Certificate parseCert(byte[] der) {
+        try {
+            return (X509Certificate) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(der));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static List<byte[]> pkcs7Certs(byte[] data) {
+        List<byte[]> out = new ArrayList<byte[]>();
+        try {
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            Collection<? extends Certificate> list =
+                    cf.generateCertificates(new ByteArrayInputStream(data));
+            for (Certificate c : list) {
+                try {
+                    out.add(c.getEncoded());
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static String cnOf(X509Certificate c) {
+        Matcher m = Pattern.compile("CN=([^,]+)").matcher(c.getSubjectDN().getName());
+        return m.find() ? m.group(1) : "";
+    }
+
+    private static byte[] readAllBytes(java.io.InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        in.close();
+        return bos.toByteArray();
+    }
+
+    private static byte[] hexToBytes(String s) {
+        int n = s.length() / 2;
+        byte[] out = new byte[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (byte) Integer.parseInt(s.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(data);
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte b : d) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16))
+                  .append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 读 APK Signing Block（中央目录与 EOCD 之间），返回 {pair_id: value}。 */
+    private static Map<Integer, byte[]> readSigningBlock(File apk) throws IOException {
+        Map<Integer, byte[]> pairs = new LinkedHashMap<Integer, byte[]>();
+        long size = apk.length();
+        int span = (int) Math.min(size, 1 << 20);
+        byte[] tail = new byte[span];
+        RandomAccessFile raf = new RandomAccessFile(apk, "r");
+        try {
+            raf.seek(size - span);
+            raf.readFully(tail);
+        } finally {
+            raf.close();
+        }
+        byte[] magic = "APK Sig Block 42".getBytes(StandardCharsets.US_ASCII);
+        int idx = lastIndexOf(tail, magic);
+        if (idx < 8) return pairs;
+        long size2 = leLong(tail, idx - 8);
+        long startL = idx + 16L - size2 - 8L;
+        if (startL < 0 || startL >= tail.length) return pairs;
+        int end = idx + 16;
+        int pos = (int) startL + 8;
+        while (pos + 12 <= end - 8) {
+            long ln = leLong(tail, pos);
+            if (ln < 4 || pos + 8 + ln > end) break;
+            int pid = leInt(tail, pos + 8);
+            byte[] val = new byte[(int) ln - 4];
+            System.arraycopy(tail, pos + 12, val, 0, val.length);
+            pairs.put(pid, val);
+            pos += 8 + (int) ln;
+        }
+        return pairs;
+    }
+
+    private static int lastIndexOf(byte[] hay, byte[] needle) {
+        outer:
+        for (int i = hay.length - needle.length; i >= 0; i--) {
+            for (int j = 0; j < needle.length; j++) {
+                if (hay[i + j] != needle[j]) continue outer;
+            }
+            return i;
+        }
+        return -1;
+    }
+
+    private static long leLong(byte[] b, int p) {
+        long v = 0;
+        for (int i = 7; i >= 0; i--) v = (v << 8) | (b[p + i] & 0xFFL);
+        return v;
+    }
+
+    private static int leInt(byte[] b, int p) {
+        return (b[p] & 0xFF) | ((b[p + 1] & 0xFF) << 8)
+                | ((b[p + 2] & 0xFF) << 16) | ((b[p + 3] & 0xFF) << 24);
+    }
+
+    /** 读一个 uint32 小端长度前缀的块。 */
+    private static byte[] lp(byte[] data, int[] pos) throws IOException {
+        int p = pos[0];
+        if (p + 4 > data.length) throw new IOException("长度前缀截断");
+        int n = leInt(data, p);
+        if (n < 0 || p + 4 + n > data.length) throw new IOException("长度前缀超出范围");
+        byte[] out = new byte[n];
+        System.arraycopy(data, p + 4, out, 0, n);
+        pos[0] = p + 4 + n;
+        return out;
+    }
+
+    private static List<byte[]> v2Certs(byte[] value, boolean v3) throws IOException {
+        List<byte[]> out = new ArrayList<byte[]>();
+        byte[] signers = lp(value, new int[]{0});
+        int p = 0;
+        while (p < signers.length) {
+            int[] r = {p};
+            byte[] signer = lp(signers, r);
+            p = r[0];
+            int[] q = {0};
+            byte[] signed = lp(signer, q);
+            int[] d = {v3 ? 8 : 0};
+            lp(signed, d);                        // digests
+            byte[] certSeq = lp(signed, d);       // certificates
+            int c = 0;
+            while (c < certSeq.length) {
+                int[] cp = {c};
+                out.add(lp(certSeq, cp));
+                c = cp[0];
+            }
+        }
+        return out;
     }
 
     /** 净化 ZIP 条目里的相对路径；返回 null 表示可疑、必须跳过（防 Zip Slip）。 */

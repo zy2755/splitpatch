@@ -479,6 +479,11 @@ class App:
             for i in originals + modules:
                 self.log(f"  [{i['role']}] {i['name']}　{sp._mb(i['size'])}　"
                          f"CRC {'✓' if i['crc_ok'] else '✗'}", "ok")
+            sig = payload.get("signature")
+            if sig:
+                tag = {"match": "ok", "mismatch": "bad"}.get(sig["match"], "warn")
+                txt = {"match": "一致 ✓", "mismatch": "不一致 ✗"}.get(sig["match"], "无法自动核对")
+                self.log(f"  签名核对：{txt} · {sig['reason']}", tag)
             for w in payload["warnings"]:
                 self.log(f"  ⚠ {w}", "warn")
             messagebox.showinfo(
