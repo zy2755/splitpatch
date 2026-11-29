@@ -155,6 +155,19 @@ python Android/build_apk.py
 
 ---
 
+## 运行测试
+
+回归测试用标准库 `unittest` 编写，不需要安装任何依赖：
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+覆盖两块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等），
+以及端到端的「恶意包不能把文件写到输出目录之外」；另附一条正常包的字节级还原冒烟测试。
+
+---
+
 ## 注意事项
 
 - 还原出的原版 APK 含**原厂签名**，不用重签；但如果手机上已经装了签名不同的修补版，
@@ -167,7 +180,7 @@ python Android/build_apk.py
 
 ## 版本
 
-`v1.1.0` · 每个选项下加了小字说明（点小字也能切换）· Windows GUI + 原生 Android App · 引擎 v1.1.0
+`v1.1.1` · 修复 Zip Slip 路径穿越（ZIP 条目名可能把文件写到输出目录之外）· Windows GUI + 原生 Android App · 引擎 v1.1.1
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

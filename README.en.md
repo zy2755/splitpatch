@@ -183,6 +183,22 @@ already installed on your phone.
 
 ---
 
+## Running the tests
+
+The regression tests use the standard-library `unittest` module — no extra
+dependencies:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+They cover ZIP entry-name sanitisation (`../`, absolute paths, drive letters,
+UNC prefixes, control characters) and end-to-end checks that a malicious
+archive cannot write outside the output directory, plus a smoke test that a
+normal package is still restored byte-for-byte.
+
+---
+
 ## Caveats
 
 - The restored original APK keeps its **vendor signature** and needs no
@@ -198,7 +214,7 @@ already installed on your phone.
 
 ## Version
 
-`v1.1.0` · Inline hints under each option (tap the hint to toggle) · Windows GUI + native Android app · engine v1.1.0
+`v1.1.1` · Fix a Zip Slip path-traversal issue (entry names could write files outside the output directory) · Windows GUI + native Android app · engine v1.1.1
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

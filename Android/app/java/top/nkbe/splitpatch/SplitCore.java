@@ -629,11 +629,17 @@ public final class SplitCore {
                     Entry e = z.find(entry);
                     if (e.usize > 64L * 1048576) continue;
                     String rel = entry.substring(d.prefix.length());
-                    File dest = new File(new File(outDir, "注入组件"), rel);
+                    String safe = safeRel(rel);
+                    File injDir = new File(outDir, "注入组件");
+                    File dest = safe == null ? null : new File(injDir, safe);
+                    if (dest == null || !insideDir(injDir, dest)) {
+                        res.warnings.add("跳过可疑条目（路径越界）：" + entry);
+                        continue;
+                    }
                     try {
                         // 注入组件都是小文件，不单独刷进度，避免每个文件都重跑一遍百分比
                         Verify v = z.extractToFile(e, dest, null, "", 0, 0);
-                        res.files.add(makeOut("injected", rel, dest, e.name, v, "修补器注入的运行时组件"));
+                        res.files.add(makeOut("injected", safe, dest, e.name, v, "修补器注入的运行时组件"));
                     } catch (Exception ex) {
                         res.warnings.add("注入组件 " + entry + " 导出失败：" + ex.getMessage());
                     }
@@ -738,6 +744,35 @@ public final class SplitCore {
             out.write(text.getBytes(StandardCharsets.UTF_8));
         } finally {
             out.close();
+        }
+    }
+
+    /** 净化 ZIP 条目里的相对路径；返回 null 表示可疑、必须跳过（防 Zip Slip）。 */
+    private static String safeRel(String rel) {
+        if (rel == null || rel.isEmpty()) return null;
+        String r = rel.replace('\\', '/');
+        if (r.startsWith("/")) return null;                                  // 绝对路径 / UNC
+        if (r.length() >= 2 && Character.isLetter(r.charAt(0)) && r.charAt(1) == ':') {
+            return null;                                                     // Windows 盘符
+        }
+        for (String seg : r.split("/", -1)) {
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return null;
+            for (int i = 0; i < seg.length(); i++) {
+                if (seg.charAt(i) < 32) return null;                         // 控制字符
+            }
+            if (!seg.equals(seg.trim())) return null;                        // 尾部空格/点会被 Windows 截断
+        }
+        return r;
+    }
+
+    /** 用规范路径复核 dest 确实落在 base 内（净化之外的第二道保险）。 */
+    private static boolean insideDir(File base, File dest) {
+        try {
+            String b = base.getCanonicalPath();
+            String d = dest.getCanonicalPath();
+            return d.equals(b) || d.startsWith(b + File.separator);
+        } catch (IOException e) {
+            return false;
         }
     }
 

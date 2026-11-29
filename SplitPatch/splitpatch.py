@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -67,6 +67,7 @@ _LOCAL_HEADER = struct.Struct("<IHHHHHIIIHH")
 _LOCAL_MAGIC = b"PK\x03\x04"
 _ZIP_MAGIC = b"PK\x03\x04"
 _CHUNK = 1 << 20  # 1 MiB，流式读写，避免把 240MB 原包整个吃进内存
+_WIN_ABS = re.compile(r"^[A-Za-z]:")  # Zip Slip 防护：Windows 盘符绝对路径
 
 APK_SUFFIXES = {".apk", ".apks", ".xapk", ".zip"}
 
@@ -468,6 +469,44 @@ def _safe_stem(name: str) -> str:
     return re.sub(r'[\\/:*?"<>|]+', "_", stem).strip() or "output"
 
 
+def _safe_rel(rel: str) -> str | None:
+    """净化 ZIP 条目里的相对路径，返回 None 表示可疑、必须跳过。
+
+    ZIP 的条目名完全由打包方控制，可以塞进 "../" 把文件写到输出目录之外
+    （Zip Slip）。这里采取「宁可跳过、不做修正」的策略：只要出现绝对路径、
+    Windows 盘符、UNC 前缀、"." / ".." / 空段或控制字符，一律拒绝。
+    """
+    if not rel:
+        return None
+    r = rel.replace("\\", "/")
+    if r.startswith("/") or _WIN_ABS.match(r):
+        return None
+    for seg in r.split("/"):
+        if seg in ("", ".", ".."):
+            return None
+        if any(ord(ch) < 32 for ch in seg):
+            return None
+        if seg != seg.strip():  # 尾部空格/点在 Windows 上会被截断，可能绕过检查
+            return None
+    return r
+
+
+def _safe_join(base: Path, rel: str) -> Path | None:
+    """把 rel 安全地拼到 base 下；越界返回 None。
+
+    双保险：先按规则净化，再用 resolve() 复核一次最终路径确实落在 base 内。
+    """
+    safe = _safe_rel(rel)
+    if safe is None:
+        return None
+    dest = (base / safe).resolve()
+    try:
+        dest.relative_to(base.resolve())
+    except ValueError:
+        return None
+    return dest
+
+
 def split(
     pkg: Package,
     det: Detection,
@@ -549,7 +588,10 @@ def split(
             if info.file_size > 64 * 1048576:
                 continue  # 兜底：不重复搬运超大块
             rel = entry[len(det.prefix):]
-            dest = out / "注入组件" / rel
+            dest = _safe_join(out / "注入组件", rel)
+            if dest is None:
+                warnings.append(f"跳过可疑条目（路径越界）：{entry}")
+                continue
             try:
                 verify = extract_entry_raw(pkg.raw_fp, info, dest, None)
                 items.append(OutputItem(
@@ -569,7 +611,10 @@ def split(
             n = info.filename
             if n.endswith("/") or n.startswith(det.prefix) or n.startswith("META-INF/"):
                 continue
-            dest = base / n
+            dest = _safe_join(base, n)
+            if dest is None:
+                warnings.append(f"跳过可疑条目（路径越界）：{n}")
+                continue
             try:
                 extract_entry_raw(pkg.raw_fp, info, dest, None)
                 count += 1
