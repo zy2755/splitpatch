@@ -59,7 +59,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterable, Iterator
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"
 TOOL_NAME = "SplitPatch · 集成包拆分器"
 
 # ZIP local file header: 签名/版本/标志/压缩方法/时间/日期/CRC/压缩大小/原始大小/名长/扩展长
@@ -976,6 +976,7 @@ def split(
     make_report: bool = True,
     check_space: bool = True,
     full_manifest: bool = False,
+    full_paths: bool = False,
     cancel: Callable[[], bool] | None = None,
     log: Callable[[str], None] = print,
     progress: Callable[[str, float], None] | None = None,
@@ -1182,15 +1183,50 @@ def split(
         "space": space,
         "output_dir": str(out),
     }
+    public = result if full_paths else _public_manifest(result, out)
     (out / "manifest.json").write_text(
-        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(public, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     if make_report:
         report = out / "拆分报告.html"
-        report.write_text(build_report(result), encoding="utf-8")
+        report.write_text(build_report(public), encoding="utf-8")
         result["report_path"] = str(report)
     tick(f"完成 ✓ 输出目录：{out}", 1.0)
     return result
+
+
+def _public_manifest(r: dict, out: Path) -> dict:
+    """给 manifest / 报告用的脱敏副本：不写本机绝对路径。
+
+    拆分包经常被分享出去，里头带着 `/Users/xxx/Downloads/...` 或
+    `D:\\Users\\xxx\\...` 只会泄露目录结构，对接收者没用。
+    需要原文（归档、审计）时用 --full-paths。
+    """
+    data = dict(r)
+    src = dict(r["input"])
+    src["path"] = src.get("name", "")
+    data["input"] = src
+
+    items = []
+    for item in r["outputs"]:
+        copy = dict(item)
+        path = copy.get("path")
+        if path:
+            try:
+                copy["path"] = Path(path).resolve().relative_to(out.resolve()).as_posix()
+            except (ValueError, OSError):
+                copy["path"] = copy.get("name") or Path(path).name
+        items.append(copy)
+    data["outputs"] = items
+
+    data["output_dir"] = "."
+    space = data.get("space")
+    if isinstance(space, dict) and "path" in space:
+        space = dict(space)
+        space["path"] = "."
+        data["space"] = space
+    data["paths_redacted"] = True
+    return data
 
 
 def _sha256_of(path: Path) -> str:
@@ -1368,6 +1404,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="把最终结果以 JSON 打印到 stdout")
     parser.add_argument("--full-manifest", action="store_true",
                         help="清单里保留完整的 config（含 originalSignature 长串；默认折叠成摘要）")
+    parser.add_argument("--full-paths", action="store_true",
+                        help="清单与报告里保留本机绝对路径（默认只写相对路径）")
     args = parser.parse_args(argv)
 
     src = Path(args.input).expanduser()
@@ -1414,6 +1452,7 @@ def main(argv: list[str] | None = None) -> int:
             make_report=not args.no_report,
             check_space=not args.ignore_space,
             full_manifest=args.full_manifest,
+            full_paths=args.full_paths,
             log=log,
         )
         if args.json:

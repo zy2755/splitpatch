@@ -58,13 +58,14 @@ public class MainActivity extends Activity {
     private Button btnPick, btnSplit, btnShare, btnCancel;
     private final java.util.concurrent.atomic.AtomicBoolean cancelFlag =
             new java.util.concurrent.atomic.AtomicBoolean(false);   // 跨线程的取消信号
-    private CheckBox chkInjected, chkManifest;
+    private CheckBox chkInjected, chkManifest, chkReport;
     private ProgressBar progress;
     private LinearLayout results;
     private ScrollView scroller;
     private final StringBuilder logBuf = new StringBuilder();
 
     private volatile File workFile;     // 后台线程写、主线程读，必须 volatile
+    private volatile String sourceLabel;  // 用户选中的原始文件名（缓存里叫 input.apk）
     private volatile boolean busy = false;
     private final ArrayList<Uri> exportedUris = new ArrayList<Uri>();
 
@@ -121,6 +122,8 @@ public class MainActivity extends Activity {
                 "仅重新集成或研究补丁时需要；还原原版、单独用模块都用不到", false);
         chkManifest = option(optCard, "同时导出 manifest.json 清单",
                 "记录来源、大小、SHA-256 与 CRC 校验，便于核对", true);
+        chkReport = option(optCard, "同时导出 HTML 拆分报告",
+                "结构、校验值、签名一页看完，可离线打开", false);
         box.addView(optCard, cardLp());
 
         LinearLayout runRow = new LinearLayout(this);
@@ -390,6 +393,7 @@ public class MainActivity extends Activity {
             out.close(); out = null;
             in.close(); in = null;
             workFile = dst;
+            sourceLabel = name;
             final long size = dst.length();
             runOnUiThread(new Runnable() {
                 public void run() {
@@ -434,8 +438,9 @@ public class MainActivity extends Activity {
         final File input = workFile;
         final boolean exportInjected = chkInjected.isChecked();
         final boolean makeManifest = chkManifest.isChecked();
+        final boolean makeReport = chkReport.isChecked();
         new Thread(new Runnable() {
-            public void run() { doSplit(input, exportInjected, makeManifest); }
+            public void run() { doSplit(input, exportInjected, makeManifest, makeReport); }
         }).start();
     }
 
@@ -447,12 +452,15 @@ public class MainActivity extends Activity {
         log("已请求取消：最多再写 1 MB 就会停下，正在写的那一个大文件会被删除。");
     }
 
-    private void doSplit(File input, boolean exportInjected, boolean makeManifest) {
+    private void doSplit(File input, boolean exportInjected, boolean makeManifest,
+                         boolean makeReport) {
         final File outDir = new File(getCacheDir(), "split_" + System.currentTimeMillis());
         outDir.mkdirs();
         SplitCore.Options opt = new SplitCore.Options();
         opt.exportInjected = exportInjected;
         opt.makeManifest = makeManifest;
+        opt.makeReport = makeReport;
+        opt.sourceLabel = sourceLabel;
 
         SplitCore.Progress cb = new SplitCore.Progress() {
             public void on(final String text, final int percent) {
@@ -473,18 +481,29 @@ public class MainActivity extends Activity {
             log("结果：" + r.framework + " / " + r.mode);
             for (String w : r.warnings) log("⚠ " + w);
 
-            // 导出到公共下载目录
+            // 导出到公共下载目录：按字节推进度，不再固定停在 96%
             int count = 0;
+            long totalBytes = 0;
+            for (SplitCore.OutFile f : r.files) totalBytes += Math.max(0, f.size);
+            long doneBefore = 0;
             for (final SplitCore.OutFile f : r.files) {
                 final String display = f.name.replace('/', '_').replace('\\', '_');
-                setStatus("正在保存 " + display, 96);
-                final Uri uri = exportOne(new File(f.path), display, mimeOf(display));
+                final String label = "正在保存 " + display;
+                setStatus(label, 96 + (int) (4.0 * doneBefore / Math.max(1, totalBytes)));
+                final Uri uri = exportOne(new File(f.path), display, mimeOf(display),
+                        cb, label, doneBefore, totalBytes);
+                doneBefore += Math.max(0, f.size);
                 if (uri != null) exportedUris.add(uri);
                 count++;
                 addCard(f, uri);
             }
             if (makeManifest && r.manifestPath != null) {
                 Uri u = exportOne(new File(r.manifestPath), "manifest.json", "application/json");
+                if (u != null) exportedUris.add(u);
+                count++;
+            }
+            if (makeReport && r.reportPath != null) {
+                Uri u = exportOne(new File(r.reportPath), "拆分报告.html", "text/html");
                 if (u != null) exportedUris.add(u);
                 count++;
             }
@@ -521,7 +540,10 @@ public class MainActivity extends Activity {
             deleteRecursively(outDir);   // 缓存里的中间产物，导出后即可清掉
             // 输入副本也清掉：最大 247 MB，没理由在缓存里常驻
             final boolean cleaned = input.delete() && !input.exists();
-            if (cleaned) workFile = null;
+            if (cleaned) {
+                workFile = null;
+                sourceLabel = null;
+            }
             runOnUiThread(new Runnable() {
                 public void run() {
                     enableButton(btnPick, true);
@@ -546,6 +568,11 @@ public class MainActivity extends Activity {
 
     /** Android 10+ 走 MediaStore（无需权限）；低版本退到应用专属目录。 */
     private Uri exportOne(File src, String displayName, String mime) throws IOException {
+        return exportOne(src, displayName, mime, null, null, 0, 0);
+    }
+
+    private Uri exportOne(File src, String displayName, String mime, SplitCore.Progress cb,
+                          String label, long doneBefore, long total) throws IOException {
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, displayName);
@@ -557,7 +584,7 @@ public class MainActivity extends Activity {
             if (uri == null) throw new IOException("无法在下载目录创建文件：" + displayName);
             OutputStream out = getContentResolver().openOutputStream(uri);
             if (out == null) throw new IOException("无法写入：" + displayName);
-            copyStream(new FileInputStream(src), out);
+            copyStream(new FileInputStream(src), out, cb, label, doneBefore, total);
             ContentValues done = new ContentValues();
             done.put(MediaStore.Downloads.IS_PENDING, 0);
             getContentResolver().update(uri, done, null, null);
@@ -565,7 +592,8 @@ public class MainActivity extends Activity {
         }
         File dir = new File(fallbackDir(), "SplitPatch");
         dir.mkdirs();
-        copyStream(new FileInputStream(src), new FileOutputStream(new File(dir, displayName)));
+        copyStream(new FileInputStream(src), new FileOutputStream(new File(dir, displayName)),
+                cb, label, doneBefore, total);
         return null; // 低版本返回 file:// 会在分享时触发 FileUriExposedException，故不分享
     }
 
@@ -575,10 +603,37 @@ public class MainActivity extends Activity {
     }
 
     private static void copyStream(InputStream in, OutputStream out) throws IOException {
+        copyStream(in, out, null, null, 0, 0);
+    }
+
+    /**
+     * 带进度的复制：每 8 MB 回调一次，把「正在保存 xx  120 / 241 MB」写进状态栏。
+     * 之前导出阶段固定停在 96%，大文件看起来像卡死。
+     */
+    static void copyStream(InputStream in, OutputStream out, SplitCore.Progress cb,
+                                   String label, long doneBefore, long total) throws IOException {
         try {
             byte[] b = new byte[1 << 16];
             int n;
-            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+            long written = 0;
+            long last = -1;
+            while ((n = in.read(b)) > 0) {
+                out.write(b, 0, n);
+                written += n;
+                if (cb != null && label != null && total > 0) {
+                    long step = 8L * 1048576;
+                    if (last < 0 || written - last >= step) {
+                        last = written;
+                        cb.on(SplitCore.progressText(doneBefore + written, total, label),
+                              SplitCore.progressPercent(doneBefore + written, total));
+                    }
+                }
+            }
+            // 最后一段可能不足一个 step（比如 100 MB 最后 4 MB），补一次收尾，
+            // 否则文案会停在 96 / 100 MB
+            if (cb != null && label != null && total > 0) {
+                cb.on(SplitCore.progressText(doneBefore + written, total, label), 100);
+            }
         } finally {
             try { in.close(); } catch (Exception ignored) {}
             try { out.close(); } catch (Exception ignored) {}

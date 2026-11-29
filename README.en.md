@@ -61,6 +61,7 @@ python SplitPatch/splitpatch.py patched.apk --export-injected   # also export lo
 python SplitPatch/splitpatch.py patched.apk --dry-run            # detect only, write nothing
 python SplitPatch/splitpatch.py patched.apk --ignore-space       # skip the free-space preflight
 python SplitPatch/splitpatch.py patched.apk --full-manifest      # keep the full config (incl. cert hex)
+python SplitPatch/splitpatch.py patched.apk --full-paths         # keep absolute local paths in manifest/report
 ```
 
 ### Android
@@ -69,7 +70,9 @@ python SplitPatch/splitpatch.py patched.apk --full-manifest      # keep the full
    (self-signed, so allow "Install unknown apps").
 2. Open the app → **选择安装包** (Choose package) → pick an `.apk` or a
    `.zip` / `.apks` / `.xapk` containing one → **开始拆分** (Split).
-3. Results land in **`Download/SplitPatch/`**. Each result card can be shared
+3. Ticking **同时导出 HTML 拆分报告** also emits a self-contained
+   `拆分报告.html` (structure, checksums and signature on one offline page).
+4. Results land in **`Download/SplitPatch/`**. Each result card can be shared
    individually, or use **分享全部结果** (Share all).
 
 Requires Android 8.0+ (minSdk 26) and requests **zero permissions** — no
@@ -190,6 +193,23 @@ buries the useful fields. So it is **folded by default**:
   app always uses the slim form
 - Configs without long strings report `config_truncated: false` and are byte-for-byte
   what older versions produced
+
+---
+
+## Paths in the manifest and report
+
+A split package often gets forwarded to other people. Absolute paths such as
+`/Users/xxx/Downloads/...` or `D:\Users\xxx\...` only leak your directory layout
+and help nobody. So they are **redacted by default**:
+
+- `input.path` records only the file name
+- `outputs[].path` uses relative paths like `原版软件/xxx.apk` (with `/`)
+- `output_dir` is written as `.` (the folder you just unzipped)
+- `paths_redacted: true` marks that redaction was applied
+
+Add `--full-paths` to keep the raw value (archiving, auditing, tracing a path on
+someone else's machine). The Python API result dictionary still carries absolute
+paths, so scripts can open the output folder as usual.
 
 ---
 
@@ -331,13 +351,15 @@ dependencies:
 python -m unittest discover -s tests -v
 ```
 
-65 tests across seven areas: ZIP entry-name sanitisation (`../`, absolute paths,
+70 tests across eight areas: ZIP entry-name sanitisation (`../`, absolute paths,
 drive letters, UNC prefixes, control characters) with end-to-end checks that a
 malicious archive cannot write outside the output directory; signature parsing
 (v2 / v3 / v3.1 key rotation included) and the match / mismatch / unknown
 verdicts; manifest slimming (long certificate strings folded, `--full-manifest`
-keeping the raw value, escape sequences left intact); sanitising malformed entry
-names so one bad file cannot abort the whole split; the free-space estimate and
+keeping the raw value, escape sequences left intact); path redaction in the
+manifest and report (relative paths by default, `--full-paths` to keep the raw
+value); sanitising malformed entry names so one bad file cannot abort the whole
+split; the free-space estimate and
 the "abort without leaving any file behind" guarantee; cancellation leaving no
 half-written file and no manifest; plus a smoke test that a normal package is
 still restored byte-for-byte.
@@ -350,8 +372,8 @@ still restored byte-for-byte.
 
 | Job | What it does |
 |---|---|
-| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 65 unit tests → CLI end-to-end smoke |
-| `Java core compile + self-check` | Compiles `SplitCore.java` with JDK 17 at `--release 8`, then runs `scripts/java_smoke` (JSON escaping / manifest slimming / file-name and path sanitising) |
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` syntax check → the 70 unit tests → CLI end-to-end smoke |
+| `Java core compile + self-check` | Compiles `SplitCore.java` with JDK 17 at `--release 8`, then runs `scripts/java_smoke` (JSON escaping / manifest slimming / report escaping / file-name and path sanitising / progress calculation) |
 
 `scripts/smoke_cli.py` follows the path a user actually takes (argparse → split →
 manifest → exit code) and asserts the restored original is **byte-for-byte**
@@ -383,7 +405,7 @@ python scripts/smoke_cli.py
 
 ## Version
 
-`v1.3.2` · Signature check reads v3.1 (key rotation) and finally parses v2/v3 certificates; complete JSON escaping; malformed entry names no longer abort a split · Windows GUI + native Android app · engine v1.3.2
+`v1.3.3` · Manifest and report are redacted by default (no local absolute paths); Android gains an offline HTML report and export progress no longer stalls at 96% · Windows GUI + native Android app · engine v1.3.3
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

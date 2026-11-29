@@ -81,7 +81,10 @@ public final class SplitCore {
         public boolean exportInjected = false;
         public boolean exportPayload = false;
         public boolean makeManifest = true;
+        public boolean makeReport = false;
         public boolean skipSpaceCheck = false;
+        /** 清单/报告里显示的原始文件名；为空时退回 source.getName()。 */
+        public String sourceLabel = null;
         /** true 时清单保留完整 config；默认折叠 originalSignature 这类长串。 */
         public boolean fullManifest = false;
     }
@@ -112,6 +115,7 @@ public final class SplitCore {
         public List<String> warnings = new ArrayList<String>();
         public List<String> notes = new ArrayList<String>();
         public String manifestPath;
+        public String reportPath;
         public boolean configTruncated = false;  // config 里的长串是否被折叠
         public SigInfo signature = null;
         public long spaceNeeded = 0;      // 预计写出（字节）
@@ -735,11 +739,18 @@ public final class SplitCore {
                 }
             }
 
-            // 4) 清单
+            // 4) 清单 + 报告
+            String label = opt.sourceLabel == null || opt.sourceLabel.isEmpty()
+                    ? source.getName() : opt.sourceLabel;
             if (opt.makeManifest) {
                 File mf = new File(outDir, "manifest.json");
-                writeText(mf, buildManifest(res, source, ld.displayName, opt.fullManifest));
+                writeText(mf, buildManifest(res, source, ld.displayName, opt.fullManifest, label));
                 res.manifestPath = mf.getAbsolutePath();
+            }
+            if (opt.makeReport) {
+                File rp = new File(outDir, "拆分报告.html");
+                writeText(rp, buildReport(res, source, ld.displayName, label));
+                res.reportPath = rp.getAbsolutePath();
             }
             cb.on("拆分完成", 100);
             return res;
@@ -925,7 +936,8 @@ public final class SplitCore {
         return new Slim(out.toString(), folded);
     }
 
-    private static String buildManifest(Result r, File source, String innerApk, boolean fullConfig) {
+    static String buildManifest(Result r, File source, String innerApk,
+                                        boolean fullConfig, String label) {
         String cfg = r.configJson;
         if (!fullConfig) {
             Slim s = slimJson(cfg, CONFIG_MAX_STR);
@@ -935,8 +947,8 @@ public final class SplitCore {
         StringBuilder sb = new StringBuilder();
         sb.append("{\n");
         sb.append("  \"tool\": \"SplitPatch Android\",\n");
-        sb.append("  \"generated_at\": \"").append(new java.util.Date().toString()).append("\",\n");
-        sb.append("  \"input\": { \"name\": ").append(q(source.getName()))
+        sb.append("  \"generated_at\": \"").append(now()).append("\",\n");
+        sb.append("  \"input\": { \"name\": ").append(q(label))
                 .append(", \"size\": ").append(source.length())
                 .append(", \"inner_apk\": ").append(q(innerApk)).append(" },\n");
         sb.append("  \"detection\": { \"framework\": ").append(q(r.framework))
@@ -992,6 +1004,199 @@ public final class SplitCore {
         sb.append("  \"config_truncated\": ").append(r.configTruncated).append("\n");
         sb.append("}\n");
         return sb.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // HTML 报告（与桌面版同一套视觉，自包含、离线可看）
+    // ------------------------------------------------------------------
+
+    private static final String REPORT_CSS =
+            ":root{color-scheme:dark}"
+            + "*{box-sizing:border-box}"
+            + "body{margin:0;background:#14161b;color:#e7eaf1;"
+            + "font:14px/1.7 \"Microsoft YaHei UI\",\"Segoe UI\",sans-serif}"
+            + ".wrap{max-width:920px;margin:0 auto;padding:30px 20px 52px}"
+            + "h1{font-size:23px;margin:0 0 4px}"
+            + "h2{font-size:15px;margin:24px 0 10px;color:#8ee6c8;border-left:3px solid #4cc2a1;padding-left:10px}"
+            + ".sub{color:#8b93a3;font-size:12px;margin-bottom:18px}"
+            + ".grid{display:flex;flex-wrap:wrap;gap:9px}"
+            + ".card{flex:1 1 170px;background:#1d2027;border:1px solid #2c313b;border-radius:10px;padding:11px 13px}"
+            + ".k{color:#8b93a3;font-size:11px;margin-bottom:3px}"
+            + ".v{font-size:14px;font-weight:600;word-break:break-all}"
+            + "table{width:100%;border-collapse:collapse;background:#1d2027;border-radius:8px;overflow:hidden}"
+            + "th,td{text-align:left;padding:8px 11px;border-bottom:1px solid #292e38;font-size:12px;vertical-align:top}"
+            + "th{background:#232730;color:#a9b2c3;font-weight:600}"
+            + "tr:last-child td{border-bottom:none}"
+            + "code{background:#262b34;padding:1px 5px;border-radius:4px;font-size:11px;color:#b8d8ff;word-break:break-all}"
+            + ".ok{color:#7ee0b8}.warn{color:#f0b455}.bad{color:#f08080}.muted{color:#8b93a3}"
+            + ".note{background:#1d2027;border:1px solid #2c313b;border-left:3px solid #4cc2a1;"
+            + "border-radius:8px;padding:11px 13px;margin:8px 0;color:#c7cdd9;font-size:12px}"
+            + ".foot{margin-top:26px;padding-top:12px;border-top:1px solid #292e38;color:#767e8e;font-size:11px}";
+
+    static String esc(String s) {
+        if (s == null) return "";
+        StringBuilder b = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '&':  b.append("&amp;"); break;
+                case '<':  b.append("&lt;"); break;
+                case '>':  b.append("&gt;"); break;
+                case '"':  b.append("&quot;"); break;
+                case '\'': b.append("&#39;"); break;
+                default:   b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
+    private static String roleName(String role) {
+        if ("original".equals(role)) return "原版软件";
+        if ("module".equals(role)) return "内置模块";
+        if ("injected".equals(role)) return "注入组件";
+        return role == null ? "" : role;
+    }
+
+    /** 导出阶段的百分比：96% 起步，整段导出只占 4 个点（拆分本身更耗时）。 */
+    static int progressPercent(long done, long total) {
+        if (total <= 0) return 96;
+        return Math.min(100, (int) (96 + 4.0 * done / total));
+    }
+
+    /** 导出阶段的文案：大文件带 MB 计数，小文件只留文件名。 */
+    static String progressText(long done, long total, String label) {
+        if (label == null) return "";
+        if (total < 8L * 1048576) return label;
+        return label + "  " + done / 1048576 + " / " + total / 1048576 + " MB";
+    }
+
+    /** 与桌面版一致的本地时间格式（Date.toString() 会输出英文 + GMT，容易看错时区）。 */
+    private static String now() {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                .format(new java.util.Date());
+    }
+
+    /** 生成自包含的静态报告：不引用任何外部资源，手机上离线也能打开。 */
+    static String buildReport(Result r, File source, String innerApk, String label) {
+        StringBuilder sb = new StringBuilder(8192);
+        sb.append("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">");
+        sb.append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">");
+        sb.append("<title>SplitPatch · 拆分报告</title><style>").append(REPORT_CSS)
+          .append("</style></head><body><div class=\"wrap\">");
+        sb.append("<h1>🌿 SplitPatch</h1>");
+        sb.append("<div class=\"sub\">拆分报告 · ")
+          .append(esc(now())).append(" · Android</div>");
+
+        sb.append("<h2>概览</h2><div class=\"grid\">");
+        card(sb, "输入文件", label, "");
+        card(sb, "输入大小", humanBytes(source.length()), "");
+        card(sb, "打包框架", r.framework, r.found ? "ok" : "warn");
+        card(sb, "打包模式", r.mode, "");
+        boolean hasOrigin = hasRole(r, "original");
+        card(sb, "内嵌原始 APK", hasOrigin ? "有 ✓" : "无 ✗", hasOrigin ? "ok" : "bad");
+        card(sb, "内置模块数量", String.valueOf(countRole(r, "module")), "");
+        sb.append("</div>");
+
+        sb.append("<h2>拆分结果</h2>");
+        if (r.files.isEmpty()) {
+            sb.append("<div class=\"note\">没有可拆出的文件。</div>");
+        } else {
+            sb.append("<table><tr><th>类别</th><th>文件</th><th>大小</th><th>校验</th></tr>");
+            for (OutFile f : r.files) {
+                sb.append("<tr><td><b>").append(esc(roleName(f.role))).append("</b></td>");
+                sb.append("<td><code>").append(esc(f.name)).append("</code></td>");
+                sb.append("<td>").append(humanBytes(f.size)).append("</td>");
+                sb.append("<td>").append(f.crcOk
+                        ? "<span class=\"ok\">CRC ✓</span>"
+                        : "<span class=\"bad\">CRC ✗</span>");
+                if ("original".equals(f.role) || "module".equals(f.role)) {
+                    sb.append("<br>").append(f.apkValid
+                            ? "<span class=\"ok\">APK 完整</span>"
+                            : "<span class=\"warn\">需检查</span>");
+                }
+                sb.append("</td></tr>");
+            }
+            sb.append("</table>");
+        }
+
+        if (!r.files.isEmpty()) {
+            sb.append("<h2>文件指纹（SHA-256）</h2><table><tr><th>文件</th><th>哈希</th></tr>");
+            for (OutFile f : r.files) {
+                sb.append("<tr><td>").append(esc(f.name)).append("</td><td><code>")
+                  .append(esc(f.sha256)).append("</code></td></tr>");
+            }
+            sb.append("</table>");
+        }
+
+        SigInfo g = r.signature;
+        if (g != null) {
+            String cls = "match".equals(g.match) ? "ok"
+                    : "mismatch".equals(g.match) ? "bad" : "warn";
+            String txt = "match".equals(g.match) ? "一致 ✓"
+                    : "mismatch".equals(g.match) ? "不一致 ✗" : "无法自动核对";
+            sb.append("<h2>签名核对</h2><div class=\"grid\">");
+            card(sb, "核对结论", txt, cls);
+            card(sb, "还原包签名方案", g.schemes.isEmpty() ? "无签名" : joinSlash(g.schemes), "");
+            card(sb, "原厂证书（config 记录）", g.expectedCn.isEmpty() ? "未记录" : g.expectedCn, "");
+            sb.append("</div><div class=\"note\">").append(esc(g.reason)).append("</div>");
+            if (!g.expectedSha256.isEmpty()) {
+                sb.append("<table><tr><th>项</th><th>值</th></tr>");
+                row(sb, "Subject", g.expectedSubject);
+                row(sb, "有效期", g.expectedValidity);
+                row(sb, "SHA-256", g.expectedSha256);
+                sb.append("</table>");
+            }
+        }
+
+        sb.append("<h2>磁盘空间</h2><div class=\"grid\">");
+        card(sb, "预计写出", humanBytes(r.spaceNeeded), "");
+        card(sb, "含余量", humanBytes(r.spaceRequired), "");
+        card(sb, "可用空间", r.spaceAvailable < 0 ? "未探测" : humanBytes(r.spaceAvailable),
+                r.spaceAvailable >= r.spaceRequired ? "ok" : "warn");
+        sb.append("</div>");
+
+        if (!r.warnings.isEmpty()) {
+            sb.append("<h2>注意事项</h2>");
+            for (String w : r.warnings) {
+                sb.append("<div class=\"note warn\">⚠ ").append(esc(w)).append("</div>");
+            }
+        }
+
+        sb.append("<div class=\"foot\">本工具仅做静态解包与文件还原，不修改、不绕过任何软件的授权或签名校验逻辑。")
+          .append("请只对你有权处理的安装包使用。<br>报告生成于本地，不含任何外部资源。</div>");
+        sb.append("</div></body></html>");
+        return sb.toString();
+    }
+
+    private static void card(StringBuilder sb, String k, String v, String cls) {
+        sb.append("<div class=\"card\"><div class=\"k\">").append(esc(k))
+          .append("</div><div class=\"v ").append(cls).append("\">")
+          .append(esc(v)).append("</div></div>");
+    }
+
+    private static void row(StringBuilder sb, String k, String v) {
+        sb.append("<tr><td>").append(esc(k)).append("</td><td><code>")
+          .append(esc(v)).append("</code></td></tr>");
+    }
+
+    private static boolean hasRole(Result r, String role) {
+        for (OutFile f : r.files) if (role.equals(f.role)) return true;
+        return false;
+    }
+
+    private static int countRole(Result r, String role) {
+        int n = 0;
+        for (OutFile f : r.files) if (role.equals(f.role)) n++;
+        return n;
+    }
+
+    private static String joinSlash(List<String> parts) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) b.append("/");
+            b.append(parts.get(i));
+        }
+        return b.toString();
     }
 
     /**
@@ -1333,7 +1538,7 @@ public final class SplitCore {
     // ---------------------------------------------------------------------
     public static void main(String[] args) {
         if (args.length < 2) {
-            System.out.println("用法: java top.nkbe.splitpatch.SplitCore <input> <outdir> [--injected] [--full-manifest]");
+            System.out.println("用法: java top.nkbe.splitpatch.SplitCore <input> <outdir> [--injected] [--full-manifest] [--report]");
             return;
         }
         Progress cb = new Progress() {
@@ -1346,6 +1551,7 @@ public final class SplitCore {
         for (int i = 2; i < args.length; i++) {
             if ("--injected".equals(args[i])) opt.exportInjected = true;
             if ("--full-manifest".equals(args[i])) opt.fullManifest = true;
+            if ("--report".equals(args[i])) opt.makeReport = true;
         }
         try {
             Result r = split(new File(args[0]), new File(args[1]), opt, cb);

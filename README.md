@@ -52,6 +52,7 @@ python SplitPatch/splitpatch.py patched.apk --export-injected   # 连 loader/so/
 python SplitPatch/splitpatch.py patched.apk --dry-run            # 只检测结构，不写文件
 python SplitPatch/splitpatch.py patched.apk --ignore-space       # 跳过磁盘空间预检
 python SplitPatch/splitpatch.py patched.apk --full-manifest      # 清单保留完整 config（含证书 hex）
+python SplitPatch/splitpatch.py patched.apk --full-paths         # 清单/报告保留本机绝对路径
 ```
 
 ### Android
@@ -59,6 +60,7 @@ python SplitPatch/splitpatch.py patched.apk --full-manifest      # 清单保留�
 1. 把 **`Android/out/SplitPatch-Android.apk`** 传到手机，点开安装（自签名，需允许"未知来源"）
 2. 打开 App →「选择安装包」→ 挑 `.apk` 或装着它的 `.zip/.apks/.xapk` →「开始拆分」
 3. 结果保存在 **`下载/SplitPatch/`**，每张结果卡片都能单独分享，也能「分享全部结果」
+4. 勾选「同时导出 HTML 拆分报告」会多出一份可离线打开的 `拆分报告.html`（结构、校验值、签名一页看完）
 
 Android 版要求 Android 8.0+（minSdk 26），**零权限**，安装时不弹任何权限框。
 
@@ -157,6 +159,21 @@ CPython 3.13+ 的 `zipfile` 会检测这种重叠并抛
 - 证书指纹一点没丢：`signature.expected_cert.sha256` 里是完整的 SHA-256，足以和官方包比对
 - 需要原文（取证、归档）就加 `--full-manifest`；Android 版固定用精简口径
 - 没有长串的配置，`config_truncated` 为 `false`，清单与旧版完全一致
+
+---
+
+## 清单与报告里的路径
+
+拆分包经常被转发出去。清单和报告里带着 `/Users/xxx/Downloads/...` 或 `D:\Users\xxx\...`
+只会泄露目录结构，对接收者没有任何用处。所以默认只写相对信息：
+
+- `input.path` 只记文件名
+- `outputs[].path` 记成 `原版软件/xxx.apk` 这样的相对路径（统一用 `/`）
+- `output_dir` 记成 `.`（就是解压出来的这个目录）
+- 另有 `paths_redacted: true` 标明已经脱敏
+
+需要原文（归档、审计、排查别人机器上的路径）时加 `--full-paths`。
+Python API 返回的结果字典仍保留绝对路径，脚本里照常可以打开输出目录。
 
 ---
 
@@ -272,12 +289,12 @@ python Android/build_apk.py
 python -m unittest discover -s tests -v
 ```
 
-共 65 项，覆盖七块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
+共 70 项，覆盖八块：ZIP 条目名的路径净化（`../`、绝对路径、盘符、UNC、控制字符等）与端到端的
 「恶意包不能把文件写到输出目录之外」；签名证书解析与 match / mismatch / unknown 三种结论，
 含 v2 / v3 / v3.1（密钥轮换）签名块；清单瘦身（长证书串折叠、`--full-manifest` 保留原文、
-转义字符不被破坏）；畸形条目名的净化与「单个文件失败不拖垮整次拆分」；
-磁盘空间估算与「空间不足时不留下任何文件」；取消后「不留半截文件、不生成清单」；
-以及一条正常包的字节级还原冒烟测试。
+转义字符不被破坏）；清单与报告的路径脱敏（默认只写相对路径，`--full-paths` 保留原文）；
+畸形条目名的净化与「单个文件失败不拖垮整次拆分」；磁盘空间估算与「空间不足时不留下任何文件」；
+取消后「不留半截文件、不生成清单」；以及一条正常包的字节级还原冒烟测试。
 
 ---
 
@@ -287,8 +304,8 @@ python -m unittest discover -s tests -v
 
 | 任务 | 内容 |
 |---|---|
-| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 65 项单元测试 → CLI 端到端冒烟 |
-| `Java 核心编译 + 自检` | 用 JDK 17 以 `--release 8` 编译 `SplitCore.java`，再跑 `scripts/java_smoke`（JSON 转义 / 清单瘦身 / 文件名与路径净化） |
+| `Python 3.10 / 3.13 × Ubuntu / Windows` | `compileall` 语法检查 → 70 项单元测试 → CLI 端到端冒烟 |
+| `Java 核心编译 + 自检` | 用 JDK 17 以 `--release 8` 编译 `SplitCore.java`，再跑 `scripts/java_smoke`（JSON 转义 / 清单瘦身 / 报告转义 / 文件名与路径净化 / 进度计算） |
 
 `scripts/smoke_cli.py` 走的是用户真正的调用路径（argparse → 拆分 → 清单 → 退出码），
 会核对还原出的原版与内嵌字节**逐字节一致**。本地也可以直接跑：
@@ -313,7 +330,7 @@ python scripts/smoke_cli.py
 
 ## 版本
 
-`v1.3.2` · 签名核对补上 v3.1（密钥轮换），并修好 v2/v3 证书解析；清单 JSON 转义补全；畸形文件名不再拖垮整次拆分 · Windows GUI + 原生 Android App · 引擎 v1.3.2
+`v1.3.3` · 清单与报告默认脱敏（不再写本机绝对路径）；Android 端新增可离线的 HTML 拆分报告，导出进度不再卡在 96% · Windows GUI + 原生 Android App · 引擎 v1.3.3
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

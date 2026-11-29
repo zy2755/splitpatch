@@ -54,6 +54,8 @@ public class Smoke {
         manifestSlimming();
         fileNameSafety();
         pathSafety();
+        reportSafety();
+        progressCalc();
 
         System.out.println("Java 自检：" + passed + " 通过 / " + failed + " 失败");
         if (failed > 0) {
@@ -121,6 +123,54 @@ public class Smoke {
         check("拒绝盘符", SplitCore.safeRel("C:/evil.txt") == null);
         check("拒绝 UNC", SplitCore.safeRel("\\\\server\\share\\x") == null);
         eq("正常路径通过", "a/b.txt", SplitCore.safeRel("a/b.txt"));
+    }
+
+    /** 报告是本地 HTML，文件名/警告来自 ZIP 条目，必须转义，否则能注入脚本。 */
+    private static void reportSafety() {
+        eq("esc 转义标签", "&lt;img src=x&gt;", SplitCore.esc("<img src=x>"));
+        eq("esc 转义 &", "a &amp; b", SplitCore.esc("a & b"));
+        eq("esc 转义引号", "&quot;x&quot;", SplitCore.esc("\"x\""));
+        eq("esc 处理 null", "", SplitCore.esc(null));
+
+        SplitCore.Result r = new SplitCore.Result();
+        r.found = true;
+        r.framework = "LSPatch";
+        r.mode = "集成模式";
+        r.spaceAvailable = -1;
+        SplitCore.OutFile f = new SplitCore.OutFile();
+        f.role = "module";
+        f.name = "<script>alert(1)</script>.apk";
+        f.size = 1234;
+        f.sha256 = "ab" + "cd";
+        f.crcOk = true;
+        r.files.add(f);
+        r.warnings.add("警告里带 <b>标签</b>");
+
+        String html = SplitCore.buildReport(r, new java.io.File("in.apk"), "in.apk", "in.apk");
+        check("报告不含未转义的 script", html.indexOf("<script>") < 0);
+        check("报告转义了 script 文件名", html.indexOf("&lt;script&gt;") >= 0);
+        check("报告转义了警告里的标签", html.indexOf("&lt;b&gt;") >= 0);
+        check("报告是完整文档", html.startsWith("<!DOCTYPE html>") && html.endsWith("</html>"));
+        check("报告不含外部资源", html.indexOf("http://") < 0 && html.indexOf("https://") < 0);
+
+        // 清单：曾经把 now() 又包了一层引号，生成 ""2026-…""，JSON 直接非法
+        String mf = SplitCore.buildManifest(r, new java.io.File("in.apk"), "in.apk", false, "in.apk");
+        check("清单时间字段没有双重引号", mf.indexOf("\"generated_at\": \"2") >= 0);
+        check("清单时间字段不是空串", mf.indexOf("\"generated_at\": \"\"") < 0);
+        check("清单结构闭合", mf.trim().endsWith("}"));
+    }
+
+    /** 导出进度的计算（不依赖 Android API，CI 也能跑）。 */
+    private static void progressCalc() {
+        long mb = 1048576L;
+        eq("0% 时是 96", "96", String.valueOf(SplitCore.progressPercent(0, 100 * mb)));
+        eq("一半时是 98", "98", String.valueOf(SplitCore.progressPercent(50 * mb, 100 * mb)));
+        eq("满量时是 100", "100", String.valueOf(SplitCore.progressPercent(100 * mb, 100 * mb)));
+        eq("未知总量按 96", "96", String.valueOf(SplitCore.progressPercent(0, 0)));
+        eq("大文件文案带 MB", "正在保存 x  100 / 100 MB",
+                SplitCore.progressText(100 * mb, 100 * mb, "正在保存 x"));
+        eq("小文件不带 MB", "正在保存 x",
+                SplitCore.progressText(0, mb, "正在保存 x"));
     }
 
     private static String escapeForLog(String s) {
