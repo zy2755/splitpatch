@@ -47,7 +47,7 @@ fingerprint for you to compare against an official package (see
 
 ### Windows
 
-1. Install Python 3.10+ (the GUI needs `tkinter`).
+1. Install Python 3.10+ (the GUI needs `tkinter`; Pillow is optional and only makes the rounded corners smoother).
 2. Double-click **`SplitPatch/启动拆分工具.bat`** — it picks an interpreter with
    tkinter automatically.
 3. Choose a file → **分析结构** (Analyze) → **开始拆分** (Split).
@@ -270,6 +270,26 @@ You don't have to wait:
 
 ---
 
+## Desktop UI
+
+The desktop GUI is a custom-drawn, pure `tkinter` **Fluent Acrylic** (dark glassmorphism) interface with no extra dependencies:
+
+- **Borderless window** — a custom 40 px title bar (drag to move, double-click to maximise, minimise / maximise / close), native Win11 rounded corners, resizable edges
+- **One primary action in the toolbar** — *Start split* is the solid accent button; *Analyze*, *Cancel*, *Open output folder* and *View report* are ghost buttons whose enabled state follows the current result
+- **Drag and drop** — drop an `.apk` / `.zip` / `.apks` / `.xapk` anywhere on the window to load it (native Windows `WM_DROPFILES`, no new dependencies); with several files only the first usable one is taken, and drops are refused while a job is running
+- **Left pane "Inputs"** — package to split, output folder (Browse / Auto), three option switches (HTML report / export injected components / export loose files when no original is embedded)
+- **Right pane "Overview / Log"** — switched by a sliding segmented control; the overview shows metric tiles, package layout, signature check, outputs and diagnostics (long values in a monospace row with one-click copy); the log tab opens automatically when a split fails
+- **Status bar** — status dot, one-line state, progress line + percentage, and the fixed "local-only, offline" note on the right
+- Colours come from a white-alpha ladder plus semantic accents (green = success, blue = info, amber = warning, red = error); no large saturated fills
+- Without Pillow the rounded corners fall back to plain polygons and everything still works; with Pillow they are supersampled
+- All notices are drawn in-app too: completion / info messages are a non-blocking card in the bottom-right corner (no full-window overlay, auto-dismiss after ~10 s, close with Esc or *Got it*), while warnings and errors use a centred modal; card width adapts to the text
+
+```bash
+py -3.14 SplitPatch/splitpatch_gui.py --check   # environment check, no window
+```
+
+---
+
 ## Android cache doesn't linger
 
 Splitting on a phone first copies the picked package into app cache (ZIP needs
@@ -299,7 +319,7 @@ python SplitPatch/splitpatch.py big.apk -o D://out
 ```
 SplitPatch/                      Windows build
 ├── splitpatch.py                Engine + CLI (standard library only, zero dependencies)
-├── splitpatch_gui.py            tkinter dark-theme GUI
+├── splitpatch_gui.py            tkinter GUI (Fluent Acrylic dark glass)
 └── 启动拆分工具.bat              Picks a Python with tkinter automatically
 
 Android/                         Native Android build
