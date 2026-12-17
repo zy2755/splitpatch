@@ -48,6 +48,7 @@ FILES: list[tuple[str, str]] = [
     ("tests/test_manifest_config.py", "tests/test_manifest_config.py"),
     ("tests/test_robustness.py", "tests/test_robustness.py"),
     ("tests/test_manifest_paths.py", "tests/test_manifest_paths.py"),
+    ("tests/test_theme_tokens.py", "tests/test_theme_tokens.py"),
 ]
 
 

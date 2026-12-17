@@ -272,7 +272,7 @@ You don't have to wait:
 
 ## Desktop UI
 
-The desktop GUI is a custom-drawn, pure `tkinter` **Fluent Acrylic** (dark glassmorphism) interface with no extra dependencies:
+The desktop GUI is a custom-drawn, pure `tkinter` **Fluent Acrylic** interface in **dark and light glassmorphism themes**, with no extra dependencies:
 
 - **Borderless window** — a custom 40 px title bar (drag to move, double-click to maximise, minimise / maximise / close), native Win11 rounded corners, resizable edges
 - **One primary action in the toolbar** — *Start split* is the solid accent button; *Analyze*, *Cancel*, *Open output folder* and *View report* are ghost buttons whose enabled state follows the current result
@@ -280,7 +280,8 @@ The desktop GUI is a custom-drawn, pure `tkinter` **Fluent Acrylic** (dark glass
 - **Left pane "Inputs"** — package to split, output folder (Browse / Auto), three option switches (HTML report / export injected components / export loose files when no original is embedded)
 - **Right pane "Overview / Log"** — switched by a sliding segmented control; the overview shows metric tiles, package layout, signature check, outputs and diagnostics (long values in a monospace row with one-click copy); the log tab opens automatically when a split fails
 - **Status bar** — status dot, one-line state, progress line + percentage, and the fixed "local-only, offline" note on the right
-- Colours come from a white-alpha ladder plus semantic accents (green = success, blue = info, amber = warning, red = error); no large saturated fills
+- **Two themes + a switch** — the *Light UI* switch at the bottom of the left pane flips between dark and light glass instantly; the loaded file, overview, log, split result and active tab survive the switch (it is refused with a hint while a job is running). A manual choice is saved to `%APPDATA%\SplitPatch\ui.json` and reused next launch; until you choose, it follows the Windows app mode (`AppsUseLightTheme`)
+- Colours come from a single-ink alpha ladder (white alphas in dark, ink-blue alphas in light) plus semantic accents (green = success, blue = info, amber = warning, red = error); no large saturated fills, and semantic colours step darker in light mode to stay readable
 - Without Pillow the rounded corners fall back to plain polygons and everything still works; with Pillow they are supersampled
 - All notices are drawn in-app too: completion / info messages are a non-blocking card in the bottom-right corner (no full-window overlay, auto-dismiss after ~10 s, close with Esc or *Got it*), while warnings and errors use a centred modal; card width adapts to the text
 
@@ -439,7 +440,7 @@ python scripts/smoke_cli.py
 
 ## Version
 
-`v1.3.4` · GUI result tree shows the signature verdict; CLI gains `--version` and computes the input SHA-256 up front instead of trailing; version string unified to a single source with an in-repo packaging script · Windows GUI + native Android app · engine v1.3.4
+`v1.3.5` · desktop GUI rewritten as a custom-drawn Fluent Acrylic dark-glass interface; drag packages straight into the window; completion notices became auto-dismissing bottom-right toasts; dark and light themes with a switch · Windows GUI + native Android app · engine v1.3.5
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

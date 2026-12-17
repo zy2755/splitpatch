@@ -46,11 +46,13 @@ import splitpatch as sp
 # 颜色工具与主题（设计令牌）
 # ---------------------------------------------------------------------------
 # 语义色：一色一义（参照 Fluent Acrylic tokens.css）
-#   accent  #34D399  主操作 / 成功 / 可还原
-#   blue    #60A5FA  信息 / 内置模块
-#   warm    #FBBF24  警告 / 无法核对
-#   hot     #F87171  错误 / 不一致 / 关闭键
-#   idle    #94A3B8  中性 / 未识别
+#   深色：accent #34D399 / blue #60A5FA / warm #FBBF24 / hot #F87171 / idle #94A3B8
+#   浅色：同语义换成能在浅底上读清的深一档（绿 #047857 / 蓝 #1D4ED8 / 琥珀 #B45309 /
+#         红 #B91C1C / 中性 #64748B），仍是「一色一义」。
+# 层次不变量：表面层次用单一墨色 alpha 阶梯（深色=白 alpha，浅色=墨蓝 alpha），
+# 文字用同一墨色的 alpha 阶梯；两套主题共用同一套结构令牌名。
+
+_THEME_MODES = ("dark", "light")
 
 
 def _rgb(h: str):
@@ -75,6 +77,56 @@ def _mix(c1: str, c2: str, t: float) -> str:
     return _hex(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
 
 
+def _theme_pref_path() -> Path:
+    override = os.environ.get("SPLITPATCH_UI_CONFIG")
+    if override:
+        return Path(override)
+    base = os.environ.get("APPDATA")
+    return (Path(base) if base else Path.home()) / "SplitPatch" / "ui.json"
+
+
+def load_theme_pref() -> str | None:
+    try:
+        import json
+        data = json.loads(_theme_pref_path().read_text(encoding="utf-8"))
+        mode = data.get("theme")
+        return mode if mode in _THEME_MODES else None
+    except Exception:
+        return None
+
+
+def save_theme_pref(mode: str) -> None:
+    if mode not in _THEME_MODES:
+        return
+    try:
+        import json
+        p = _theme_pref_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps({"theme": mode}), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def system_theme() -> str:
+    """读 Windows「应用模式」：浅色=light，其余/读取失败=dark。"""
+    try:
+        import winreg
+        with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            val, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+        return "light" if int(val) else "dark"
+    except Exception:
+        return "dark"
+
+
+def resolve_initial_theme() -> str:
+    """手动选过就用手动偏好，否则跟随系统。"""
+    return load_theme_pref() or system_theme()
+
+
 class Theme:
     pass
 
@@ -82,47 +134,100 @@ class Theme:
 TH: Theme | None = None
 
 
-def init_theme(root: tk.Tk) -> None:
-    global TH
+def theme_tokens(mode: str = "dark") -> Theme:
+    """纯函数：只按主题名构造令牌（不依赖 Tk，便于测试与复用）。"""
+    mode = mode if mode in _THEME_MODES else "dark"
     t = Theme()
+    t.mode = mode
+
+    if mode == "light":
+        # 浅色玻璃：冷灰蓝底 + 近白卡片 + 墨蓝 alpha 阶梯
+        t.ink = "#0f172a"
+        t.base = "#edf1f6"                       # 整窗底色
+        t.left = "#e8edf4"                       # 左栏底
+        t.left_card = "#f8fafc"                  # 左栏卡片
+        t.titlebar = "#e9eef4"                   # 标题栏底
+        t.card = "#f8fafc"                       # 详情卡片
+        w = lambda a: _over(t.ink, a, t.base)
+        t.w04, t.w06, t.w08 = w(0.035), w(0.05), w(0.07)
+        t.w10, t.w12, t.w16, t.w20 = w(0.09), w(0.11), w(0.16), w(0.21)
+        t.menu = "#ffffff"
+        t.stroke = w(0.20)
+        t.logbg = "#e2e8f0"
+        t.veil = _over("#0f172a", 0.32, t.base)
+        # 文字阶梯（墨蓝 alpha，保证浅底可读）
+        t.hi = _over(t.ink, 0.96, t.base)
+        t.main = _over(t.ink, 0.86, t.base)
+        t.mid = _over(t.ink, 0.74, t.base)
+        t.sub = _over(t.ink, 0.63, t.base)
+        t.label = _over(t.ink, 0.59, t.base)
+        t.faint = _over(t.ink, 0.48, t.base)
+        # 语义色（深一档，文字/图标/描边在浅底都读得清）
+        t.accent = "#047857"
+        t.accent_hi = _mix(t.accent, "#ffffff", 0.10)
+        t.accent_press = _mix(t.accent, "#000000", 0.12)
+        t.accent_soft = _over(t.accent, 0.13, t.base)
+        t.on_accent = "#ffffff"
+        t.blue = "#1d4ed8"
+        t.warm = "#a84c08"
+        t.hot = "#b91c1c"
+        t.idle = "#64748b"
+        t.cool = "#0f766e"
+        t.close_hover = "#c81e1e"
+        t.close_fg = "#ffffff"
+        t.knob_off = "#ffffff"
+        t.select_fg = "#ffffff"
+    else:
+        # 原有深色玻璃（与 v1.3.4 新界面保持一致）
+        t.ink = "#ffffff"
+        t.base = "#14171e"                       # 整窗底色（实色降级面）
+        t.left = _over(t.ink, 0.04, t.base)       # 左栏底 w04
+        t.left_card = _over(t.ink, 0.06, t.left)  # 左栏卡片 w06
+        t.titlebar = _over(t.ink, 0.04, t.base)   # 标题栏底 w04
+        t.card = _over(t.ink, 0.06, t.base)       # 详情卡片 w06
+        w = lambda a: _over(t.ink, a, t.base)
+        t.w04, t.w06, t.w08 = w(0.04), w(0.06), w(0.08)
+        t.w10, t.w12, t.w16, t.w20 = w(0.10), w(0.12), w(0.16), w(0.20)
+        t.menu = "#1c1f26"
+        t.stroke = w(0.18)
+        t.logbg = _over("#000000", 0.28, t.base)
+        t.veil = _over("#000000", 0.45, t.base)
+        # 冷白文字阶梯
+        t.hi = _over("#ffffff", 0.95, t.base)
+        t.main = _over("#e2e8f0", 0.90, t.base)
+        t.mid = _over("#e2e8f0", 0.70, t.base)
+        t.sub = _over("#cbd5e1", 0.55, t.base)
+        t.label = _over("#cbd5e1", 0.50, t.base)
+        t.faint = _over("#cbd5e1", 0.45, t.base)
+        # 语义色
+        t.accent = "#34d399"
+        t.accent_hi = _mix(t.accent, "#ffffff", 0.16)
+        t.accent_press = _mix(t.accent, "#000000", 0.12)
+        t.accent_soft = _over(t.accent, 0.16, t.base)
+        t.on_accent = "#11141a"
+        t.blue = "#60a5fa"
+        t.warm = "#fbbf24"
+        t.hot = "#f87171"
+        t.idle = "#94a3b8"
+        t.cool = "#5eead4"
+        t.close_hover = _over(t.hot, 0.85, t.titlebar)
+        t.close_fg = "#ffffff"
+        t.knob_off = "#e5e7eb"
+        t.select_fg = t.hi
+
+    t._fonts: dict = {}
+    return t
+
+
+def init_theme(root: tk.Tk, mode: str = "dark") -> None:
+    global TH
+    t = theme_tokens(mode)
     t.root = root
     try:
         dpi = root.winfo_fpixels("1i") or 96.0
     except Exception:
         dpi = 96.0
     t.S = max(1.0, min(2.5, dpi / 96.0))
-    t.base = "#14171e"                       # 整窗底色（实色降级面）
-    w = lambda a, bg=None: _over("#ffffff", a, bg or t.base)
-    t.left = w(0.04)                          # 左栏底 w04
-    t.left_card = w(0.06, t.left)             # 左栏卡片 w06
-    t.titlebar = w(0.04)                      # 标题栏底 w04
-    t.card = w(0.06)                          # 详情卡片 w06
-    t.w04, t.w06, t.w08 = w(0.04), w(0.06), w(0.08)
-    t.w10, t.w12, t.w16, t.w20 = w(0.10), w(0.12), w(0.16), w(0.20)
-    t.menu = "#1c1f26"
-    t.stroke = w(0.18)
-    t.logbg = _over("#000000", 0.28, t.base)
-    t.veil = _over("#000000", 0.45, t.base)
-    # 冷白文字阶梯
-    t.hi = _over("#ffffff", 0.95, t.base)
-    t.main = _over("#e2e8f0", 0.90, t.base)
-    t.mid = _over("#e2e8f0", 0.70, t.base)
-    t.sub = _over("#cbd5e1", 0.55, t.base)
-    t.label = _over("#cbd5e1", 0.50, t.base)
-    t.faint = _over("#cbd5e1", 0.45, t.base)
-    # 语义色
-    t.accent = "#34d399"
-    t.accent_hi = _mix(t.accent, "#ffffff", 0.16)
-    t.accent_press = _mix(t.accent, "#000000", 0.12)
-    t.accent_soft = _over(t.accent, 0.16, t.base)
-    t.on_accent = "#11141a"
-    t.blue = "#60a5fa"
-    t.warm = "#fbbf24"
-    t.hot = "#f87171"
-    t.idle = "#94a3b8"
-    t.cool = "#5eead4"
-    t.close_hover = _over(t.hot, 0.85, t.titlebar)
-    t._fonts: dict = {}
     TH = t
 
 
@@ -485,7 +590,7 @@ class Btn(tk.Canvas):
                 return _over(TH.accent, 0.38, self._bg), _over(TH.on_accent, 0.38, self._bg), None
             if k == "quiet":
                 return None, _over(TH.sub, 0.5, self._bg), None
-            return (_over("#ffffff", 0.03, self._bg), _over(TH.main, 0.42, self._bg), None)
+            return (_over(TH.ink, 0.03, self._bg), _over(TH.main, 0.42, self._bg), None)
         return fill, fg, border
 
     def _draw(self):
@@ -563,7 +668,7 @@ class WinBtn(tk.Canvas):
         if self._hover:
             fill = TH.close_hover if self._kind == "close" else TH.w10
             self.create_rectangle(0, 0, W, H, fill=fill, outline="")
-            col = "#ffffff" if self._kind == "close" else TH.hi
+            col = TH.close_fg if self._kind == "close" else TH.hi
         else:
             col = TH.sub
         icon = self._kind
@@ -613,14 +718,14 @@ class Switch(tk.Canvas):
             self.create_image(0, 0, anchor="nw", image=track)
         else:
             paint_round(self, 0, 0, self._cw, self._ch, self._ch // 2, TH.accent if on else TH.w20)
-        knob = _circle_img(self._d, TH.on_accent if on else "#e5e7eb")
+        knob = _circle_img(self._d, TH.on_accent if on else TH.knob_off)
         kx = self._inset + (self._cw - self._d - 2 * self._inset) * self._t
         ky = (self._ch - self._d) / 2.0
         if knob is not None:
             self.create_image(round(kx), round(ky), anchor="nw", image=knob)
         else:
             self.create_oval(kx, ky, kx + self._d, ky + self._d,
-                             fill=TH.on_accent if on else "#e5e7eb", outline="")
+                             fill=TH.on_accent if on else TH.knob_off, outline="")
 
     def _toggle(self, e=None):
         new = not self.var.get()
@@ -628,6 +733,16 @@ class Switch(tk.Canvas):
         self._animate(1.0 if new else 0.0)
         if self._cmd:
             self._cmd(new)
+
+    def set_value(self, val, animate: bool = True):
+        """代码里回写开关状态（如忙碌时拒绝切换，把开关弹回去）。"""
+        self.var.set(bool(val))
+        target = 1.0 if val else 0.0
+        if animate:
+            self._animate(target)
+        else:
+            self._t = target
+            self._draw()
 
     def _animate(self, target: float):
         if self._job is not None:
@@ -688,7 +803,7 @@ class Segmented(tk.Canvas):
         active = max(0, min(self._n - 1, active))
         for i, name in enumerate(self._items):
             cx = self._pad + self._colw * i + self._colw // 2
-            color = TH.on_accent if i == active else TH.label
+            color = TH.on_accent if i == active else TH.sub
             self.create_text(cx, self._ch // 2, text=name, fill=color, font=self._f)
 
     def set(self, idx: int, notify: bool = False):
@@ -738,17 +853,23 @@ class Field(tk.Canvas):
         self._ch = px(h)
         self._bg = bg
         self._padx = px(padx)
-        self._fill = _over("#ffffff", 0.08, bg)
-        self._border = _over("#ffffff", 0.12, self._fill)
-        self._border_focus = _over(TH.accent, 0.65, self._fill)
+        if TH.mode == "light":
+            self._fill = _over("#ffffff", 0.86, bg)
+            self._border = _over(TH.ink, 0.16, self._fill)
+            self._selbg = _over(TH.accent, 0.90, self._fill)
+        else:
+            self._fill = _over(TH.ink, 0.08, bg)
+            self._border = _over(TH.ink, 0.12, self._fill)
+            self._selbg = _over(TH.accent, 0.45, self._fill)
+        self._border_focus = _over(TH.accent, 0.75 if TH.mode == "light" else 0.65, self._fill)
         self._focused = False
         self._cw = 0
         super().__init__(master, width=10, height=self._ch, bg=bg, highlightthickness=0, bd=0)
         self.entry = tk.Entry(
             self, textvariable=variable, bg=self._fill, fg=TH.hi,
             insertbackground=TH.hi, relief="flat", bd=0, highlightthickness=0,
-            font=font or F(11), selectbackground=_over(TH.accent, 0.45, self._fill),
-            selectforeground=TH.hi, disabledbackground=self._fill, disabledforeground=TH.faint,
+            font=font or F(11), selectbackground=self._selbg,
+            selectforeground=TH.select_fg, disabledbackground=self._fill, disabledforeground=TH.faint,
         )
         self._win = self.create_window(self._padx, self._ch // 2, anchor="w", window=self.entry)
         self.bind("<Configure>", self._on_cfg)
@@ -1099,6 +1220,8 @@ class App:
         self._drop_hook = None
         self._toast_timer = None
         self._toast_esc = None
+        self._log_lines: list = []
+        self._status_tone = "idle"
 
         self.var_input = tk.StringVar()
         self.var_out = tk.StringVar()
@@ -1106,6 +1229,7 @@ class App:
         self.var_report = tk.BooleanVar(value=True)
         self.var_injected = tk.BooleanVar(value=False)
         self.var_payload = tk.BooleanVar(value=False)
+        self.var_light = tk.BooleanVar(value=(getattr(TH, "mode", "dark") == "light"))
 
         self._setup_window()
         self.build_ui()
@@ -1410,9 +1534,18 @@ class App:
             tk.Label(txt, text=hint, bg=TH.left, fg=TH.sub, font=F(10), anchor="w",
                      justify="left", wraplength=px(268)).pack(fill="x", pady=(px(1), 0))
 
-        tk.Label(left, text="小提示：把 .apk / .zip 直接拖进窗口也能加载，或把路径粘贴进上面的输入框。",
+        foot = tk.Frame(left, bg=TH.left)
+        foot.pack(side="bottom", fill="x", padx=px(14), pady=(px(4), px(10)))
+        tk.Frame(foot, bg=TH.w08, height=1).pack(fill="x", pady=(0, px(8)))
+        trow = tk.Frame(foot, bg=TH.left)
+        trow.pack(fill="x", pady=(0, px(7)))
+        tk.Label(trow, text="浅色界面", bg=TH.left, fg=TH.sub,
+                 font=F(10.5)).pack(side="left")
+        self.sw_theme = Switch(trow, self.var_light, cmd=self._on_theme_toggle, bg=TH.left)
+        self.sw_theme.pack(side="right")
+        tk.Label(foot, text="小提示：把 .apk / .zip 直接拖进窗口也能加载，或把路径粘贴进上面的输入框。",
                  bg=TH.left, fg=TH.faint, font=F(10), anchor="w", justify="left",
-                 wraplength=px(310)).pack(side="bottom", fill="x", padx=px(16), pady=px(12))
+                 wraplength=px(300)).pack(fill="x")
 
     def _build_right(self):
         right = tk.Frame(self.body, bg=TH.base)
@@ -1462,8 +1595,11 @@ class App:
                            ("muted", TH.sub), ("info", TH.main), ("blue", TH.blue)]:
             self.txt.tag_configure(tag, foreground=color)
 
-        self.log("就绪。选一个修补后的 .apk，或装着它的 .zip / .apks / .xapk。", "muted")
-        self.log("小提示：把文件直接拖进窗口、或把路径粘贴进左侧输入框都行。", "muted")
+        if self._log_lines:
+            self._restore_log()
+        else:
+            self.log("就绪。选一个修补后的 .apk，或装着它的 .zip / .apks / .xapk。", "muted")
+            self.log("小提示：把文件直接拖进窗口、或把路径粘贴进左侧输入框都行。", "muted")
 
     def _build_empty(self, parent):
         box = tk.Frame(parent, bg=TH.base)
@@ -1580,7 +1716,7 @@ class App:
             col += 1
             for text, dot in chips:
                 Chip(cf, text, bg=TH.card, dot_color=dot, h=20, font_px=10,
-                     fill=_over("#ffffff", 0.08, TH.card)).pack(side="left", padx=(px(4), 0))
+                     fill=_over(TH.ink, 0.08, TH.card)).pack(side="left", padx=(px(4), 0))
         if copy_value is not None:
             CopyBtn(inner, TH.card, copy_value).grid(row=0, column=col, sticky="e",
                                                      padx=(px(6), 0))
@@ -1776,6 +1912,7 @@ class App:
 
     def set_status(self, text: str, tone: str = "idle"):
         self.var_status.set(text)
+        self._status_tone = tone
         color = {"ok": TH.accent, "info": TH.blue, "warn": TH.warm,
                  "bad": TH.hot}.get(tone, TH.idle)
         self._set_dot(color)
@@ -1790,6 +1927,56 @@ class App:
         self.pbar.place(x=0, y=0, relwidth=max(0.012, frac), height=max(2, px(2)))
         self.pbar.lift()
         self.lbl_pct.configure(text=f"{int(round(frac * 100))}%")
+
+    # -----------------------------------------------------------------------
+    # 主题切换（深色 / 浅色两套令牌；切换时整窗按新令牌重建并保留现场）
+    # -----------------------------------------------------------------------
+    def _on_theme_toggle(self, on: bool):
+        mode = "light" if on else "dark"
+        if self.busy:
+            # 处理中不重建界面：把开关拨回去并提示
+            self.var_light.set(not on)
+            try:
+                self.sw_theme.set_value(not on)
+            except Exception:
+                pass
+            self.set_status("正在处理 · 结束后再切换主题", "warn")
+            return
+        if mode == TH.mode:
+            return
+        # 延后一拍再重建，别在开关自己的事件回调里把控件销毁
+        self.root.after(10, self._apply_theme, mode)
+
+    def _apply_theme(self, mode: str):
+        if mode not in _THEME_MODES or mode == TH.mode:
+            self.var_light.set(getattr(TH, "mode", "dark") == "light")
+            return
+        if self.busy:
+            self.var_light.set(getattr(TH, "mode", "dark") == "light")
+            return
+        self._cancel_toast()
+        self._dialog = None
+        for w in list(self.root.winfo_children()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self._wrap_labels = []
+        init_theme(self.root, mode)
+        self.root.configure(bg=TH.base)
+        self.var_light.set(mode == "light")
+        self.build_ui()
+        # 还原切换前的界面现场：按钮可用态 / 概览 / 当前标签 / 状态栏点色
+        if self.result is not None:
+            self.btn_open.set_enabled(True)
+            if self.result.get("report_path"):
+                self.btn_report.set_enabled(True)
+        self.render_overview()
+        self._update_header()
+        self.show_tab(self._tab_idx)
+        self.set_status(self.var_status.get(), self._status_tone)
+        self.set_progress(None)
+        save_theme_pref(mode)
 
     # -----------------------------------------------------------------------
     # 弹窗（应用内自绘，和整套材质统一）
@@ -2182,8 +2369,20 @@ class App:
             self.show_dialog("error", "拆分失败", msg)
 
     def log(self, msg: str, tag: str = "info"):
+        text = str(msg)
+        self._log_lines.append((text, tag))
+        self._insert_log(text, tag)
+
+    def _insert_log(self, text: str, tag: str):
         self.txt.config(state="normal")
-        self.txt.insert("end", str(msg) + "\n", tag)
+        self.txt.insert("end", text + "\n", tag)
+        self.txt.see("end")
+        self.txt.config(state="disabled")
+
+    def _restore_log(self):
+        self.txt.config(state="normal")
+        for text, tag in self._log_lines:
+            self.txt.insert("end", text + "\n", tag)
         self.txt.see("end")
         self.txt.config(state="disabled")
 
@@ -2221,7 +2420,7 @@ def main():
         print("Environment OK.")
         return
     root = tk.Tk()
-    init_theme(root)
+    init_theme(root, resolve_initial_theme())
     initial = sys.argv[1] if len(sys.argv) > 1 else None
     App(root, initial)
     root.mainloop()
