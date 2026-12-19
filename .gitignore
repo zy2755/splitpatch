@@ -19,3 +19,7 @@ _selftest*
 
 # 工作区元数据与个人记忆
 .workbuddy/
+
+# 图标设计过程稿（仅本地留存，不入库）
+Android/icon_concepts/
+Android/图标设计预览.png
