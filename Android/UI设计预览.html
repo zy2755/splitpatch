@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>SplitPatch Android UI 设计预览 · 方案 B</title>
+<style>
+  :root{
+    --bg:#0c0d10; --surface:#14161B; --container:#1D2027; --container2:#232830;
+    --outline:#2C313B; --fg:#E7EAF1; --muted:#8B93A3; --primary:#3AA98A;
+    --onPrimary:#0D1512; --green:#7EE0B8; --warn:#F0B455;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font-family:"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+       -webkit-font-smoothing:antialiased;padding:30px 24px 40px}
+  header{max-width:1200px;margin:0 auto 26px}
+  h1{font-size:22px;margin:0 0 6px;letter-spacing:.3px}
+  header p{margin:0;color:var(--muted);font-size:13px;line-height:1.7}
+  .stage{display:flex;gap:26px;justify-content:center;flex-wrap:wrap;max-width:1200px;margin:0 auto}
+  .col{width:340px;flex:0 0 340px}
+  .tag{font-size:12px;color:var(--green);font-weight:600;letter-spacing:1px;
+       margin:0 0 10px;display:flex;align-items:center;gap:8px}
+  .tag span{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--primary)}
+  .tag small{color:var(--muted);font-weight:400;letter-spacing:0}
+  .phone{width:340px;height:724px;border-radius:34px;background:var(--surface);
+         border:1px solid #303640;box-shadow:0 24px 60px rgba(0,0,0,.55);
+         position:relative;overflow:hidden;display:flex;flex-direction:column}
+  .status{height:30px;flex:0 0 30px;display:flex;align-items:center;justify-content:space-between;
+          padding:0 18px;font-size:11px;color:var(--fg)}
+  .status .right{display:flex;align-items:center;gap:6px;color:var(--muted)}
+  .battery{width:16px;height:9px;border:1.5px solid var(--green);border-radius:2px;position:relative}
+  .battery::after{content:"";position:absolute;inset:1.5px;background:var(--green);border-radius:1px}
+  .appbar{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;
+          padding:10px 16px 2px}
+  .brand{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:700}
+  .leaf{width:28px;height:28px;border-radius:9px;background:rgba(58,169,138,.16);
+        display:grid;place-items:center;font-size:15px}
+  .icons{color:var(--muted);font-size:15px;letter-spacing:6px}
+  .subtitle{padding:0 16px;font-size:10.5px;color:var(--muted);line-height:1.5;margin-top:4px}
+  .stepper{display:flex;align-items:center;gap:0;padding:14px 16px 12px;flex:0 0 auto}
+  .step{display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--muted);white-space:nowrap}
+  .dot{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;
+       border:1.5px solid var(--outline);font-size:10px;font-weight:700;color:var(--muted)}
+  .step.on .dot{background:var(--primary);border-color:var(--primary);color:var(--onPrimary)}
+  .step.done .dot{background:rgba(58,169,138,.18);border-color:var(--primary);color:var(--green)}
+  .step.on{color:var(--fg);font-weight:600}
+  .line{flex:1;height:1.5px;background:var(--outline);margin:0 6px}
+  .line.done{background:var(--primary)}
+  .content{flex:1;overflow:hidden;padding:2px 14px 8px}
+  .card{background:var(--container);border:1px solid var(--outline);border-radius:16px;
+        padding:12px;margin-bottom:10px}
+  .drop{background:rgba(58,169,138,.05);border:1.5px dashed rgba(58,169,138,.75);
+        border-radius:18px;text-align:center;padding:14px 10px 12px;margin-bottom:10px}
+  .drop .up{width:38px;height:38px;border-radius:50%;background:rgba(58,169,138,.16);
+            display:grid;place-items:center;margin:0 auto 8px;font-size:19px;color:var(--green)}
+  .drop b{display:block;font-size:13px;margin-bottom:4px}
+  .drop small{display:block;color:var(--muted);font-size:10px;line-height:1.6}
+  .label{font-size:10px;color:var(--muted);letter-spacing:1px;text-transform:uppercase;margin:0 0 8px}
+  .opt{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0}
+  .opt + .opt{border-top:1px solid rgba(255,255,255,.045)}
+  .opt b{font-size:11.5px;font-weight:600;display:block}
+  .opt small{font-size:9.5px;color:var(--muted);display:block;line-height:1.5;margin-top:2px}
+  .sw{flex:0 0 32px;width:32px;height:18px;border-radius:10px;background:#3A404C;position:relative}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;
+             border-radius:50%;background:#C9CFDA}
+  .sw.on{background:var(--primary)}
+  .sw.on::after{left:16px;background:#fff}
+  .fileline{display:flex;align-items:center;gap:10px}
+  .ficon{width:32px;height:32px;border-radius:10px;background:rgba(58,169,138,.16);
+         display:grid;place-items:center;color:var(--green);font-size:11px;font-weight:700}
+  .fileline b{font-size:11.5px;display:block}
+  .fileline small{font-size:9.5px;color:var(--muted)}
+  .fold{display:flex;align-items:center;justify-content:space-between;
+        background:var(--container);border:1px solid var(--outline);border-radius:14px;
+        padding:11px 12px;font-size:11px;color:var(--muted);margin-bottom:10px}
+  .fold b{color:var(--fg);font-weight:600}
+  .logbox{background:#15171C;border:1px solid var(--outline);border-radius:12px;
+          padding:9px 10px;height:154px;overflow:hidden;
+          font-family:Consolas,"Courier New",monospace;font-size:9.5px;line-height:1.75;color:var(--muted)}
+  .logbox .ok{color:var(--green)}
+  .logbox .hl{color:var(--fg)}
+  .foot{font-size:9px;color:#6B7280;line-height:1.6;padding:0 2px}
+  .bottom{flex:0 0 auto;padding:10px 14px 8px;border-top:1px solid var(--outline);
+          background:#171A20}
+  .primary{height:46px;border-radius:24px;background:var(--primary);color:var(--onPrimary);
+           font-size:13px;font-weight:700;display:grid;place-items:center}
+  .primary.ghost{background:#2B3039;color:var(--fg)}
+  .primary.disabled{background:#2B3039;color:#6B7280}
+  .row2{display:flex;gap:8px}
+  .row2 .primary:first-child{flex:1}
+  .row2 .primary:last-child{flex:0 0 116px;background:#2B3039;color:var(--fg);font-size:11px}
+  .hint{text-align:center;font-size:9px;color:#6B7280;margin-top:7px}
+  .home{width:110px;height:4px;border-radius:3px;background:#E7EAF1;
+        margin:7px auto 8px;opacity:.9}
+  /* progress */
+  .phead{display:flex;justify-content:space-between;align-items:baseline}
+  .phead b{font-size:12px}
+  .pct{font-size:16px;font-weight:700;color:var(--green)}
+  .track{height:6px;border-radius:4px;background:#2B3039;margin:10px 0 8px;overflow:hidden}
+  .track i{display:block;height:100%;width:68%;border-radius:4px;background:var(--primary)}
+  .pmeta{display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--muted)}
+  .cancel{color:var(--warn);font-weight:600}
+  /* results */
+  .banner{display:flex;gap:8px;align-items:center;background:rgba(58,169,138,.12);
+          border:1px solid rgba(58,169,138,.4);border-radius:14px;padding:10px 11px;
+          font-size:10.5px;color:var(--green);margin-bottom:11px;line-height:1.5}
+  .group{font-size:10px;color:var(--muted);letter-spacing:.5px;margin:10px 2px 6px}
+  .res{display:flex;align-items:center;gap:9px;background:var(--container);
+       border:1px solid var(--outline);border-radius:14px;padding:9px 10px;margin-bottom:7px}
+  .res .ficon{width:30px;height:30px;font-size:10px}
+  .res .info{flex:1;min-width:0}
+  .res b{font-size:11px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .res small{font-size:9px;color:var(--muted);display:block;margin-top:2px}
+  .chip{font-size:8.5px;color:var(--green);background:rgba(126,224,184,.12);
+        border-radius:6px;padding:2px 5px;white-space:nowrap}
+  .share{width:28px;height:28px;border-radius:9px;background:#2B3039;color:var(--green);
+         display:grid;place-items:center;font-size:13px;flex:0 0 28px}
+  .notes{max-width:1200px;margin:30px auto 0;border-top:1px solid #262b33;padding-top:18px;
+         display:flex;gap:34px;flex-wrap:wrap}
+  .notes div{flex:1;min-width:250px}
+  .notes h3{font-size:12px;color:var(--green);margin:0 0 8px}
+  .notes p{font-size:11.5px;color:var(--muted);line-height:1.8;margin:0}
+</style>
+</head>
+<body>
+<header>
+  <h1>SplitPatch Android UI · 方案 B（推荐）界面预览</h1>
+  <p>Material 3 风格单页 + 底部固定操作条 · 品牌绿 #3AA98A · 纯平台 API 可实现，不需要 AndroidX / Gradle。
+     三张稿分别对应<strong>空闲 / 处理中 / 完成</strong>三种状态；改版后的模拟器截图见 <code>界面预览.png</code>。</p>
+</header>
+
+<div class="stage">
+
+  <!-- ============ 空闲 ============ -->
+  <div class="col">
+    <div class="tag"><span></span>状态一 · 空闲 <small>IDLE</small></div>
+    <div class="phone">
+      <div class="status"><span>17:00</span><span class="right">5G ▮▮ <span class="battery"></span></span></div>
+      <div class="appbar"><div class="brand"><div class="leaf">🌿</div>SplitPatch</div><div class="icons">☾ ⋮</div></div>
+      <div class="subtitle">把 LSPatch / NPatch 集成模式打包的软件，拆成「原版软件」和「内置模块」</div>
+      <div class="stepper">
+        <div class="step on"><span class="dot">1</span>选包</div><div class="line"></div>
+        <div class="step"><span class="dot">2</span>拆分</div><div class="line"></div>
+        <div class="step"><span class="dot">3</span>结果</div>
+      </div>
+      <div class="content">
+        <div class="drop">
+          <div class="up">⇪</div>
+          <b>点此选择安装包 / 分发包</b>
+          <small>支持 .apk · .zip · .apks · .xapk<br>也能从其他应用「用 SplitPatch 打开」直达</small>
+        </div>
+        <div class="card">
+          <div class="label">导出选项</div>
+          <div class="opt"><div><b>一并导出注入组件</b><small>仅重新集成或研究补丁时需要</small></div><div class="sw"></div></div>
+          <div class="opt"><div><b>导出 manifest.json 清单</b><small>来源、大小、SHA-256 与 CRC 校验</small></div><div class="sw on"></div></div>
+          <div class="opt"><div><b>导出 HTML 拆分报告</b><small>结构、校验值、签名一页看完</small></div><div class="sw"></div></div>
+        </div>
+        <div class="fold"><span>▸ <b>运行日志</b></span><span>3 条 · 默认收起</span></div>
+        <div class="foot">还原包是修补器内嵌的原始字节，签名状态以「签名核对」结果为准；若已装签名不同的修补版，需先卸载再安装。</div>
+      </div>
+      <div class="bottom">
+        <div class="primary">① 选择安装包</div>
+        <div class="hint">纯本地静态解包 · 不联网 · 零权限</div>
+        <div class="home"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 处理中 ============ -->
+  <div class="col">
+    <div class="tag"><span></span>状态二 · 处理中 <small>RUNNING</small></div>
+    <div class="phone">
+      <div class="status"><span>17:02</span><span class="right">5G ▮▮ <span class="battery"></span></span></div>
+      <div class="appbar"><div class="brand"><div class="leaf">🌿</div>SplitPatch</div><div class="icons">☾ ⋮</div></div>
+      <div class="subtitle">把 LSPatch / NPatch 集成模式打包的软件，拆成「原版软件」和「内置模块」</div>
+      <div class="stepper">
+        <div class="step done"><span class="dot">✓</span>选包</div><div class="line done"></div>
+        <div class="step on"><span class="dot">2</span>拆分</div><div class="line"></div>
+        <div class="step"><span class="dot">3</span>结果</div>
+      </div>
+      <div class="content">
+        <div class="card">
+          <div class="phead"><b>正在解包并还原原版…</b><span class="pct">68%</span></div>
+          <div class="track"><i></i></div>
+          <div class="pmeta"><span>已保存 120 / 241 MB</span><span class="cancel">取消</span></div>
+        </div>
+        <div class="card" style="padding:10px 12px">
+          <div class="fileline"><div class="ficon">APK</div><div><b>WeChat-lspatched.apk</b><small>241 MB · LSPatch 集成模式 · 已就绪</small></div></div>
+        </div>
+        <div class="fold"><span>⌄ <b>运行日志</b></span><span>处理中自动展开</span></div>
+        <div class="logbox">
+<span class="hl">────────────────────────</span>
+• 检测到 assets/lspatch/ 注入结构
+• config.useManager = false → 集成模式
+<span class="ok">✓ origin.apk  STORED  168.42 MB</span>
+<span class="ok">✓ modules/  2 个内置模块</span>
+• 正在写出 modules/app.apk …
+• CRC 校验通过 · SHA-256 9f3c8a…
+• 正在保存 WeChat-origin.apk
+  120 / 241 MB
+        </div>
+        <div class="foot" style="margin-top:10px">日志仅在自己的区域内滚动，不再把整页拉到底；进度与「取消」始终可见。</div>
+      </div>
+      <div class="bottom">
+        <div class="primary ghost">取消本次拆分</div>
+        <div class="hint">期间请保持 App 在前台</div>
+        <div class="home"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 完成 ============ -->
+  <div class="col">
+    <div class="tag"><span></span>状态三 · 完成 <small>DONE</small></div>
+    <div class="phone">
+      <div class="status"><span>17:04</span><span class="right">5G ▮▮ <span class="battery"></span></span></div>
+      <div class="appbar"><div class="brand"><div class="leaf">🌿</div>SplitPatch</div><div class="icons">☾ ⋮</div></div>
+      <div class="subtitle">把 LSPatch / NPatch 集成模式打包的软件，拆成「原版软件」和「内置模块」</div>
+      <div class="stepper">
+        <div class="step done"><span class="dot">✓</span>选包</div><div class="line done"></div>
+        <div class="step done"><span class="dot">✓</span>拆分</div><div class="line done"></div>
+        <div class="step on"><span class="dot">3</span>结果</div>
+      </div>
+      <div class="content">
+        <div class="banner">✓ 拆分完成 · 已保存 5 个文件到 <b>下载/SplitPatch/</b></div>
+        <div class="group">原版软件 · 1 项</div>
+        <div class="res"><div class="ficon">APK</div><div class="info"><b>WeChat-origin.apk</b><small>168.42 MB · SHA-256 9f3c8a…</small></div><span class="chip">✓ 校验通过</span><div class="share">↗</div></div>
+        <div class="group">内置模块 · 2 项</div>
+        <div class="res"><div class="ficon">APK</div><div class="info"><b>modules_chattools.apk</b><small>4.21 MB · 12 条目</small></div><span class="chip">✓ 校验通过</span><div class="share">↗</div></div>
+        <div class="res"><div class="ficon">APK</div><div class="info"><b>modules_theme.apk</b><small>1.86 MB · 7 条目</small></div><span class="chip">✓ 校验通过</span><div class="share">↗</div></div>
+        <div class="group">附加文件 · 2 项</div>
+        <div class="res"><div class="ficon">{}</div><div class="info"><b>manifest.json</b><small>来源 · 大小 · SHA-256 · CRC</small></div><div class="share">↗</div></div>
+        <div class="res"><div class="ficon">&lt;/&gt;</div><div class="info"><b>拆分报告.html</b><small>可离线打开的结构与签名报告</small></div><div class="share">↗</div></div>
+        <div class="fold" style="margin-top:10px"><span>▸ <b>运行日志</b></span><span>28 条 · 收起</span></div>
+      </div>
+      <div class="bottom">
+        <div class="row2"><div class="primary">分享全部结果</div><div class="primary">打开下载目录</div></div>
+        <div class="hint">点任意结果卡片可单独分享 · 再拆一个请重新选包</div>
+        <div class="home"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="notes">
+  <div><h3>与现状最大的三点不同</h3><p>① 主操作固定在底部，随状态切换文案，不再随长列表滚走；② 日志折叠且独立滚动，修掉「每条日志把整页拉到底」导致的进度不可见；③ 结果按「原版 / 模块 / 附加」分组，完成后首屏第一眼是结果。</p></div>
+  <div><h3>视觉令牌</h3><p>surface #14161B · container #1D2027 · outline #2C313B · primary #3AA98A · on-primary #0D1512。圆角 12/16/28dp，8dp 网格，12/14/16/22sp 字阶，48dp 触控与 RippleDrawable 按压反馈。</p></div>
+  <div><h3>可叠加</h3><p>日夜间 / 浅色主题、跟随系统强调色、≥600dp 两栏布局、contentDescription 与 4.5:1 对比度、从其他应用「打开/分享」直接带包进来（零权限不变）。</p></div>
+</div>
+</body>
+</html>

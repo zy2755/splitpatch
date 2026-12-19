@@ -79,6 +79,8 @@ python SplitPatch/splitpatch.py --version                        # print the eng
 Requires Android 8.0+ (minSdk 26) and requests **zero permissions** — no
 permission dialog at install time.
 
+UI notes: a fixed bottom action bar follows the current state (choose / split / cancel / share all); the run log is collapsed by default and scrolls in its own pane when opened; dark and light themes can be switched and the choice is remembered; in a file manager or chat app, **Open with / Share → SplitPatch** hands an APK straight to the app, still with zero permissions. See the [Android UI design and redesign notes](Android/UI设计方案.md) and the [light-theme preview](Android/界面预览-浅色.png).
+
 ![Android UI](Android/界面预览.png)
 
 ---
@@ -261,8 +263,10 @@ You don't have to wait:
   **does not write `manifest.json`** — no manifest means "this run is incomplete",
   which is easy to spot
 - **CLI**: `Ctrl+C` does the same (exit code 130) and also removes the partial file
-- **Android**: same Cancel button; the status line switches to 已取消 (cancelled)
-  instead of showing a failure dialog
+- **Android**: while running, the fixed bottom bar becomes **取消本次拆分**
+  (Cancel this split), the progress card title changes to 正在取消…, and the
+  content area then shows an 已取消 card instead of a failure dialog.
+  Cancellation is now honoured during export too, and the partial file is removed
 - Re-running straight after a cancel is fine — the same output folder works
   (the Android app clears the input copy, so you pick the file again)
 - The *Analyze* step is not cancellable: it only reads the central directory and
@@ -304,9 +308,9 @@ longer stick around:
 - On launch the app sweeps `input.*`, `split_*` and `splitpatch_*`, clearing
   leftovers from a crash or from being killed by the system
 
-The trade-off: the file row resets to "no file selected", so **splitting the same
-package twice means picking it twice**. That is cheaper than parking hundreds of
-megabytes in cache.
+The trade-off: the input copy is already gone once processing ends, so **splitting
+the same package again means picking it again** (use 再拆一个 on the completed
+screen). That is cheaper than parking hundreds of megabytes in cache.
 
 ```bash
 python SplitPatch/splitpatch.py big.apk -o D://out
@@ -328,7 +332,8 @@ Android/                         Native Android build
 │   ├── AndroidManifest.xml
 │   ├── java/top/nkbe/splitpatch/
 │   │   ├── SplitCore.java       Pure Java core (no Android APIs; runs on a desktop JVM)
-│   │   └── MainActivity.java    UI, SAF file picking, MediaStore export
+│   │   ├── MainActivity.java    UI state machine, SAF file picking, MediaStore export
+│   │   └── Ui.java              palette / shapes / button widget factory (dark + light)
 │   └── res/                     "Chinatsu" icon: 5 mipmap densities + adaptive icon
 ├── build_apk.py                 One-step build (no Gradle, no network)
 └── out/SplitPatch-Android.apk   Installable artifact
