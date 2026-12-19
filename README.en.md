@@ -325,6 +325,7 @@ python SplitPatch/splitpatch.py big.apk -o D://out
 SplitPatch/                      Windows build
 ├── splitpatch.py                Engine + CLI (standard library only, zero dependencies)
 ├── splitpatch_gui.py            tkinter GUI (Fluent Acrylic dark glass)
+├── icon.png                     App icon ("Broken S" concept 03)
 └── 启动拆分工具.bat              Picks a Python with tkinter automatically
 
 Android/                         Native Android build
@@ -334,7 +335,7 @@ Android/                         Native Android build
 │   │   ├── SplitCore.java       Pure Java core (no Android APIs; runs on a desktop JVM)
 │   │   ├── MainActivity.java    UI state machine, SAF file picking, MediaStore export
 │   │   └── Ui.java              palette / shapes / button widget factory (dark + light)
-│   └── res/                     "Chinatsu" icon: 5 mipmap densities + adaptive icon
+│   └── res/                     "Broken S" icon: 5 mipmap densities + adaptive icon (incl. monochrome layer)
 ├── build_apk.py                 One-step build (no Gradle, no network)
 └── out/SplitPatch-Android.apk   Installable artifact
 ```
@@ -445,7 +446,7 @@ python scripts/smoke_cli.py
 
 ## Version
 
-`v1.3.5` · desktop GUI rewritten as a custom-drawn Fluent Acrylic dark-glass interface; drag packages straight into the window; completion notices became auto-dismissing bottom-right toasts; dark and light themes with a switch · Windows GUI + native Android app · engine v1.3.5
+`v1.3.6` · new app icon: Android adaptive icon (with themed monochrome layer) and desktop taskbar icon unified as the broken-S mark; APK size down from ~461 KB to ~249 KB · Windows GUI + native Android app · engine v1.3.6
 
 See [Releases](https://github.com/zy2755/splitpatch/releases) for the full history.
 

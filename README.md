@@ -266,6 +266,7 @@ py -3.14 SplitPatch/splitpatch_gui.py --check   # 只检查环境，不弹窗口
 SplitPatch/                    Windows 版
 ├── splitpatch.py              拆分引擎 + CLI（纯标准库，零依赖）
 ├── splitpatch_gui.py          tkinter 界面（Fluent Acrylic 深色玻璃拟态）
+├── icon.png                   应用图标（方案 03「断开的 S」）
 └── 启动拆分工具.bat           自动挑选带 tkinter 的 Python
 
 Android/                       原生 Android 版
@@ -275,7 +276,7 @@ Android/                       原生 Android 版
 │   │   ├── SplitCore.java     纯 Java 核心（零 Android API，可在桌面 JVM 直接跑）
 │   │   ├── MainActivity.java  界面状态机、SAF 选文件、MediaStore 导出
 │   │   └── Ui.java            色板 / 圆角 / 按钮等控件工厂（深色 + 浅色）
-│   └── res/                   「千夏」图标：5 档 mipmap + 自适应图标
+│   └── res/                   「断开的 S」图标：5 档 mipmap + 自适应（含单色层）
 ├── build_apk.py               一键构建（不用 Gradle、不联网）
 └── out/SplitPatch-Android.apk 可直接安装的成品
 ```
@@ -365,7 +366,7 @@ python scripts/smoke_cli.py
 
 ## 版本
 
-`v1.3.5` · 桌面端重写为 Fluent Acrylic 深色玻璃拟态自绘界面；支持把安装包直接拖进窗口；完成提示改为右下角自动收起通知；新增深色 / 浅色两套主题与切换开关 · Windows GUI + 原生 Android App · 引擎 v1.3.5
+`v1.3.6` · 全新应用图标：Android 自适应图标（含单色主题图标）与桌面任务栏图标统一为「断开的 S」；APK 体积由约 461 KB 降至约 249 KB · Windows GUI + 原生 Android App · 引擎 v1.3.6
 
 历史版本见 [Releases](https://github.com/zy2755/splitpatch/releases)。
 

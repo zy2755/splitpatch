@@ -494,6 +494,75 @@ def draw_icon(cv: tk.Canvas, name: str, cx: float, cy: float, size: float, color
 
 
 # ---------------------------------------------------------------------------
+# 应用标识：方案 03「断开的 S」——与 Android 图标同一份几何
+# ---------------------------------------------------------------------------
+# 108×108 画布上的两段 S 笔画（三次贝塞尔），中段断开后两半各错开一点。
+_BRAND_TILE = "#279B80"
+_BRAND_SHADE = "#1E7C66"
+_BRAND_TOP = "#FFFFFF"
+_BRAND_BOTTOM = "#C9F6E6"
+_S_TOP_CURVES = (((74, 39), (74, 20.5), (34, 20.5), (34, 39)),
+                 ((34, 39), (34, 47.75), (44, 52.125), (54, 56.375)))
+_S_BOTTOM_CURVES = (((54, 56.375), (64, 60.625), (74, 64.75), (74, 73)),
+                    ((74, 73), (74, 90.5), (34, 90.5), (34, 73)))
+_S_SHIFT = (3.17, 1.24)
+
+
+def _cubic_points(curves, steps: int = 12):
+    pts = []
+    for (x0, y0), (x1, y1), (x2, y2), (x3, y3) in curves:
+        for i in range(steps + 1):
+            t = i / steps
+            mt = 1.0 - t
+            a, b, c, d = mt ** 3, 3 * mt * mt * t, 3 * mt * t * t, t ** 3
+            pts.append((a * x0 + b * x1 + c * x2 + d * x3,
+                        a * y0 + b * y1 + c * y2 + d * y3))
+    return pts
+
+
+def _s_points(curves, x: float, y: float, d: float, dx: float = 0.0, dy: float = 0.0):
+    """本地 S 坐标（加错位）→ 画布像素：先按图标里的 0.8/中心映射，再落到 d×d 方块。"""
+    k = d / 108.0
+    out = []
+    for lx, ly in _cubic_points(curves):
+        cx = 54.0 + 0.8 * (lx + dx - 54.0)
+        cy = 54.0 + 0.8 * (ly + dy - 56.0)
+        out.extend((x + cx * k, y + cy * k))
+    return out
+
+
+def draw_app_mark(cv: tk.Canvas, x: int, y: int, d: int, tags=None):
+    """绿色圆角方块 + 断开的 S（白 / 薄荷两半），任意尺寸都清晰。"""
+    tags = tags or ()
+    k = d / 108.0
+    paint_round(cv, x, y, d, d, int(round(d * 0.27)), _BRAND_TILE, tags=tags)
+    w = max(1.5, 10.4 * k)
+    r = 5.2 * k
+    sx, sy = _S_SHIFT
+    # (四段曲线, 错位, 圆头所在端点, 颜色)
+    halves = (
+        (_S_TOP_CURVES, (-sx, -sy), (74, 39), _BRAND_TOP),
+        (_S_BOTTOM_CURVES, (sx, sy), (34, 73), _BRAND_BOTTOM),
+    )
+
+    def half(curves, ox, oy, terminal, color, lift=0.0):
+        pts = _s_points(curves, x, y + lift, d, ox, oy)
+        cv.create_line(pts, fill=color, width=w, capstyle="butt",
+                       joinstyle="round", tags=tags)
+        cx = 54.0 + 0.8 * (terminal[0] + ox - 54.0)
+        cy = 54.0 + 0.8 * (terminal[1] + oy - 56.0)
+        px_, py_ = x + cx * k, y + lift + cy * k
+        cv.create_oval(px_ - r, py_ - r, px_ + r, py_ + r,
+                       fill=color, outline="", tags=tags)
+
+    lift = max(0.8, 1.0 * k)
+    for curves, (ox, oy), terminal, _ in halves:
+        half(curves, ox, oy, terminal, _BRAND_SHADE, lift)
+    for curves, (ox, oy), terminal, color in halves:
+        half(curves, ox, oy, terminal, color)
+
+
+# ---------------------------------------------------------------------------
 # 基础控件
 # ---------------------------------------------------------------------------
 class Chip(tk.Canvas):
@@ -1259,6 +1328,41 @@ class App:
         r.minsize(round(980 * S), round(650 * S))
         self._normal_geom = (x, y, w, h)
         self._apply_native_style()
+        self._apply_window_icon()
+
+    def _apply_window_icon(self):
+        """窗口 / 任务栏图标：同目录 icon.png（没有就静默跳过）。"""
+        try:
+            base = tk.PhotoImage(file=str(Path(__file__).with_name("icon.png")))
+        except Exception:
+            return
+        imgs = [base]
+        for factor in (8, 16):       # 256 → 32 / 16，任务栏与 Alt-Tab 两档
+            try:
+                imgs.append(base.subsample(factor))
+            except Exception:
+                pass
+        self._win_icons = imgs
+        try:
+            self.root.iconphoto(True, *imgs)
+        except Exception:
+            pass
+        # Tk 把图标挂在窗口类上；再显式 WM_SETICON 一次，任务栏 / Alt-Tab 一定拿得到
+        try:
+            u = ctypes.windll.user32
+            hwnd = self._hwnd or u.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+            u.GetClassLongPtrW.restype = ctypes.c_void_p
+            u.GetClassLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u.SendMessageW.restype = ctypes.c_void_p
+            u.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                       ctypes.c_void_p, ctypes.c_void_p]
+            big = u.GetClassLongPtrW(hwnd, -14)    # GCLP_HICON
+            small = u.GetClassLongPtrW(hwnd, -34)  # GCLP_HICONSM
+            for slot, handle in ((1, big), (0, small)):   # ICON_BIG / ICON_SMALL
+                if handle:
+                    u.SendMessageW(hwnd, 0x0080, slot, handle)
+        except Exception:
+            pass
 
     def _apply_native_style(self):
         """无边框窗口也要出现在任务栏 / Alt-Tab 里。"""
@@ -1461,15 +1565,10 @@ class App:
         if w <= 2:
             return
         tb.create_rectangle(0, h - 1, w, h, fill=TH.w08, outline="", tags="bgp")
-        # 应用图标：强调色圆角方块 + 分离的两半
-        d = px(18)
+        # 应用图标：方案 03「断开的 S」（与 Android 图标同源）
+        d = px(20)
         ix, iy = px(12), (h - d) // 2
-        paint_round(tb, ix, iy, d, d, px(5), TH.accent, tags=("bgp",))
-        bw = max(2, int(round(d * 0.2)))
-        bh = max(3, int(round(d * 0.46)))
-        for bx in (ix + int(round(d * 0.23)), ix + int(round(d * 0.57))):
-            tb.create_rectangle(bx, iy + (d - bh) // 2, bx + bw, iy + (d + bh) // 2,
-                                fill=TH.on_accent, outline="", tags="bgp")
+        draw_app_mark(tb, ix, iy, d, tags=("bgp",))
         # 标题 + 版本
         title = "SplitPatch · 集成包拆分器"
         ft = F(12, True); fv = F(10.5)

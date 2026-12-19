@@ -37,6 +37,7 @@ FILES: list[tuple[str, str]] = [
     ("LICENSE", "LICENSE"),
     ("SplitPatch/splitpatch.py", "SplitPatch/splitpatch.py"),
     ("SplitPatch/splitpatch_gui.py", "SplitPatch/splitpatch_gui.py"),
+    ("SplitPatch/icon.png", "SplitPatch/icon.png"),
     ("SplitPatch/启动拆分工具.bat", "SplitPatch/启动拆分工具.bat"),
     ("Android/SplitPatch-Android.apk", "Android/out/SplitPatch-Android.apk"),
     ("Android/界面预览.png", "Android/界面预览.png"),

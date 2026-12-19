@@ -38,7 +38,7 @@ APKSIGNER_JAR = BUILD_TOOLS / "lib" / "apksigner.jar"
 
 MIN_SDK = 26       # Android 8.0
 TARGET_SDK = 34    # 本地分发，避开 Android 15 强制 edge-to-edge 导致的标题遮挡
-VERSION_CODE = "10"   # 必须单调递增，否则手机上覆盖安装会失败（纯整数，发版时手动 +1）
+VERSION_CODE = "11"   # 必须单调递增，否则手机上覆盖安装会失败（纯整数，发版时手动 +1）
 
 
 def _engine_version() -> str:
